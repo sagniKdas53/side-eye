@@ -69,13 +69,15 @@ internal class Alignment(
     val rotations: List<Rotation>,
     /** For each lens, the number to multiply its expected focal length by. */
     val focalScales: Map<String, Double>,
+    /** For each lens, how much it bends straight lines. See [Camera.bend]. */
+    val bends: Map<String, Double>,
     val matches: List<Match>,
     val errorDegrees: Double,
 )
 
 /**
  * Corrects the phone's motion sensor readings, which can be a few degrees off, by lining up the
- * detail that neighbouring shots share. Also corrects each lens's focal length.
+ * detail that neighbouring shots share. Also measures each lens's focal length and distortion.
  */
 internal class Aligner(
     private val shots: List<SmallShot>,
@@ -86,39 +88,50 @@ internal class Aligner(
 ) {
     private val lenses = shots.map { it.lens }.distinct()
 
+    /** What is known about each lens so far, in the order of [lenses]. */
+    private class Optics(val scales: DoubleArray, val bends: DoubleArray)
+
     private class Round(val coarse: Boolean, val radius: Int, val toleranceDegrees: Double)
 
     fun align(): Alignment {
         var rotations = sensed
-        var scales = DoubleArray(lenses.size) { 1.0 }
+        var optics = Optics(DoubleArray(lenses.size) { 1.0 }, DoubleArray(lenses.size))
         var matches = emptyList<Match>()
         for (round in ROUNDS) {
             val pairs = overlappingPairs(rotations)
             // An even spread of points is enough, and keeps the time in check when there are many pairs.
             val points = (MAX_POINTS / max(1, pairs.size)).coerceIn(80, 1000)
             matches = IntStream.range(0, pairs.size).parallel()
-                .mapToObj { matchPair(pairs[it].first, pairs[it].second, rotations, scales, round, points) }
+                .mapToObj { matchPair(pairs[it].first, pairs[it].second, rotations, optics, round, points) }
                 .collect(Collectors.toList()).flatten()
-            val solved = solve(rotations, scales, matches)
+            val solved = solve(rotations, optics, matches)
             rotations = solved.first
-            scales = solved.second
+            optics = solved.second
         }
-        val errors = matches.map { degrees(ray(it.a, it.ax, it.ay, rotations, scales).angleTo(ray(it.b, it.bx, it.by, rotations, scales))) }
+        val errors = matches.map { degrees(ray(it.a, it.ax, it.ay, rotations, optics).angleTo(ray(it.b, it.bx, it.by, rotations, optics))) }
         return Alignment(
-            rotations, lenses.indices.associate { lenses[it] to scales[it] }, matches,
+            rotations, lenses.indices.associate { lenses[it] to optics.scales[it] },
+            lenses.indices.associate { lenses[it] to optics.bends[it] }, matches,
             if (errors.isEmpty()) 0.0 else errors.sorted()[errors.size / 2],
         )
     }
 
     private fun lensOf(shot: Int) = lenses.indexOf(shots[shot].lens)
 
-    private fun camera(shot: Int, scales: DoubleArray, coarse: Boolean = false): Camera {
+    private fun camera(shot: Int, optics: Optics, coarse: Boolean = false): Camera {
         val base = if (coarse) shots[shot].coarseCamera else shots[shot].camera
-        return base.copy(focal = base.focal * scales[lensOf(shot)])
+        val lens = lensOf(shot)
+        return base.copy(focal = base.focal * optics.scales[lens], bend = optics.bends[lens])
     }
 
-    private fun ray(shot: Int, x: Double, y: Double, rotations: List<Rotation>, scales: DoubleArray) =
-        rotations[shot] * camera(shot, scales).direction(x, y)
+    private fun Camera.sees(d: Vec3): Boolean {
+        if (d.z < 0.1) return false
+        val reach = reach(d)
+        return abs(d.x / d.z * reach) < width / 2.0 && abs(d.y / d.z * reach) < height / 2.0
+    }
+
+    private fun ray(shot: Int, x: Double, y: Double, rotations: List<Rotation>, optics: Optics) =
+        rotations[shot] * camera(shot, optics).direction(x, y)
 
     private fun overlappingPairs(rotations: List<Rotation>): List<Pair<Int, Int>> {
         val steps = 7
@@ -129,7 +142,7 @@ internal class Aligner(
             var inside = 0
             for (iy in 0 until steps) for (ix in 0 until steps) {
                 val d = turn * ca.direction((ix + 0.5) / steps * ca.width, (iy + 0.5) / steps * ca.height)
-                if (d.z > 0.05 && abs(d.x / d.z * cb.focal) < cb.width / 2.0 && abs(d.y / d.z * cb.focal) < cb.height / 2.0) inside++
+                if (cb.sees(d)) inside++
             }
             return inside
         }
@@ -142,28 +155,28 @@ internal class Aligner(
     }
 
     private fun matchPair(
-        a: Int, b: Int, rotations: List<Rotation>, scales: DoubleArray, round: Round, points: Int,
+        a: Int, b: Int, rotations: List<Rotation>, optics: Optics, round: Round, points: Int,
     ): List<Match> {
         val imageA = if (round.coarse) shots[a].coarse else shots[a].grey
         val imageB = if (round.coarse) shots[b].coarse else shots[b].grey
-        val cameraA = camera(a, scales, round.coarse)
-        val cameraB = camera(b, scales, round.coarse)
+        val cameraA = camera(a, optics, round.coarse)
+        val cameraB = camera(b, optics, round.coarse)
         val turn = rotations[b].inverse() * rotations[a]
         val factor = if (round.coarse) SmallShot.COARSE else 1
         fun toLevel(v: Double) = (v + 0.5) / factor - 0.5
         fun toFull(v: Double) = (v + 0.5) * factor - 0.5
 
         val shared = shots[a].features.filter { (x, y) ->
-            val d = turn * camera(a, scales).direction(x, y)
-            val full = camera(b, scales)
-            d.z > 0.1 && abs(d.x / d.z * full.focal) < full.width / 2.0 && abs(d.y / d.z * full.focal) < full.height / 2.0
+            val d = turn * camera(a, optics).direction(x, y)
+            val full = camera(b, optics)
+            full.sees(d)
         }
         val step = max(1, shared.size / points)
         val found = shared.filterIndexed { i, _ -> i % step == 0 }.mapNotNull { (x, y) ->
             search(imageA, cameraA, imageB, cameraB, turn, toLevel(x), toLevel(y), round.radius)
                 ?.let { (bx, by) -> Match(a, b, x, y, toFull(bx), toFull(by)) }
         }
-        return keepConsistent(found, scales, radians(round.toleranceDegrees))
+        return keepConsistent(found, optics, radians(round.toleranceDegrees))
     }
 
     /** Looks for the patch around one point of A near where the current rotations expect it in B. */
@@ -182,8 +195,9 @@ internal class Aligner(
             val d = turn * ca.direction(sx, sy)
             if (d.z < 0.1) return null
             patch[n] = a.sample(sx, sy)
-            px[n] = d.x / d.z * cb.focal + cb.centreX
-            py[n] = d.y / d.z * cb.focal + cb.centreY
+            val reach = cb.reach(d)
+            px[n] = d.x / d.z * reach + cb.centreX
+            py[n] = d.y / d.z * reach + cb.centreY
             n++
         }
         if (!normalise(patch)) return null
@@ -246,10 +260,10 @@ internal class Aligner(
     }
 
     /** Keeps the largest group of matches that one single turn of the camera explains. */
-    private fun keepConsistent(matches: List<Match>, scales: DoubleArray, tolerance: Double): List<Match> {
+    private fun keepConsistent(matches: List<Match>, optics: Optics, tolerance: Double): List<Match> {
         if (matches.size < MIN_MATCHES) return emptyList()
-        val from = matches.map { camera(it.a, scales).direction(it.ax, it.ay) }
-        val to = matches.map { camera(it.b, scales).direction(it.bx, it.by) }
+        val from = matches.map { camera(it.a, optics).direction(it.ax, it.ay) }
+        val to = matches.map { camera(it.b, optics).direction(it.bx, it.by) }
         val random = Random(1)
         var best = emptyList<Int>()
         repeat(TRIES) {
@@ -265,34 +279,40 @@ internal class Aligner(
 
     /** Moves all shots together to the position that fits every match and the motion sensor best. */
     private fun solve(
-        start: List<Rotation>, startScales: DoubleArray, matches: List<Match>,
-    ): Pair<List<Rotation>, DoubleArray> {
+        start: List<Rotation>, startOptics: Optics, matches: List<Match>,
+    ): Pair<List<Rotation>, Optics> {
         val rotations = start.toMutableList()
-        val scales = startScales.copyOf()
+        val optics = Optics(startOptics.scales.copyOf(), startOptics.bends.copyOf())
         val firstScale = 3 * shots.size
+        val firstBend = firstScale + lenses.size
         repeat(ITERATIONS) {
-            val system = LeastSquares(firstScale + lenses.size)
+            val system = LeastSquares(firstBend + lenses.size)
             for (m in matches) {
-                val pa = ray(m.a, m.ax, m.ay, rotations, scales)
-                val pb = ray(m.b, m.bx, m.by, rotations, scales)
+                val pa = ray(m.a, m.ax, m.ay, rotations, optics)
+                val pb = ray(m.b, m.bx, m.by, rotations, optics)
                 val error = pa - pb
                 val size = error.length / MATCH_SIGMA
                 val weight = (if (size > 2) 2 / size else 1.0) / (MATCH_SIGMA * MATCH_SIGMA)
                 val la = lensOf(m.a)
                 val lb = lensOf(m.b)
-                val ga = focalSlope(m.a, m.ax, m.ay, rotations, scales)
-                val gb = focalSlope(m.b, m.bx, m.by, rotations, scales)
+                val lensUnknowns = intArrayOf(firstScale + la, firstScale + lb, firstBend + la, firstBend + lb)
+                val sa = lensSlopes(m.a, m.ax, m.ay, rotations, optics)
+                val sb = lensSlopes(m.b, m.bx, m.by, rotations, optics)
                 val a = 3 * m.a
                 val b = 3 * m.b
                 // A small turn t moves a direction p by t cross p.
-                fun row(unknowns: IntArray, va: DoubleArray, vb: DoubleArray, fa: Double, fb: Double, e: Double) =
+                fun row(turns: IntArray, a0: Double, a1: Double, b0: Double, b1: Double, axis: (Vec3) -> Double) =
                     system.add(
-                        unknowns + intArrayOf(firstScale + la, firstScale + lb),
-                        doubleArrayOf(va[0], va[1], -vb[0], -vb[1], fa, -fb), -e, weight,
+                        turns + lensUnknowns,
+                        doubleArrayOf(
+                            a0, a1, -b0, -b1,
+                            axis(sa.first), -axis(sb.first), axis(sa.second), -axis(sb.second),
+                        ),
+                        -axis(error), weight,
                     )
-                row(intArrayOf(a + 1, a + 2, b + 1, b + 2), doubleArrayOf(pa.z, -pa.y), doubleArrayOf(pb.z, -pb.y), ga.x, gb.x, error.x)
-                row(intArrayOf(a, a + 2, b, b + 2), doubleArrayOf(-pa.z, pa.x), doubleArrayOf(-pb.z, pb.x), ga.y, gb.y, error.y)
-                row(intArrayOf(a, a + 1, b, b + 1), doubleArrayOf(pa.y, -pa.x), doubleArrayOf(pb.y, -pb.x), ga.z, gb.z, error.z)
+                row(intArrayOf(a + 1, a + 2, b + 1, b + 2), pa.z, -pa.y, pb.z, -pb.y) { it.x }
+                row(intArrayOf(a, a + 2, b, b + 2), -pa.z, pa.x, -pb.z, pb.x) { it.y }
+                row(intArrayOf(a, a + 1, b, b + 1), pa.y, -pa.x, pb.y, -pb.x) { it.z }
             }
             for (i in shots.indices) {
                 val drift = (rotations[i] * sensed[i].inverse()).toVector()
@@ -302,23 +322,29 @@ internal class Aligner(
                 system.add(intArrayOf(3 * i + 2), ONE, -drift.z, weight)
             }
             for (l in lenses.indices) {
-                system.add(intArrayOf(firstScale + l), ONE, -ln(scales[l]), 1 / (FOCAL_SIGMA * FOCAL_SIGMA))
+                system.add(intArrayOf(firstScale + l), ONE, -ln(optics.scales[l]), 1 / (FOCAL_SIGMA * FOCAL_SIGMA))
+                system.add(intArrayOf(firstBend + l), ONE, -optics.bends[l], 1 / (BEND_SIGMA * BEND_SIGMA))
             }
             val step = system.solve()
             for (i in shots.indices) {
                 rotations[i] = Rotation.around(Vec3(step[3 * i], step[3 * i + 1], step[3 * i + 2])) * rotations[i]
             }
-            for (l in lenses.indices) scales[l] *= exp(step[firstScale + l])
+            for (l in lenses.indices) {
+                optics.scales[l] *= exp(step[firstScale + l])
+                optics.bends[l] = (optics.bends[l] + step[firstBend + l]).coerceIn(-MAX_BEND, MAX_BEND)
+            }
         }
-        return rotations to scales
+        return rotations to optics
     }
 
-    /** How a point's direction moves as its lens's focal length grows, per unit of ln(focal). */
-    private fun focalSlope(shot: Int, x: Double, y: Double, rotations: List<Rotation>, scales: DoubleArray): Vec3 {
+    /** How a point's direction moves as its lens's ln(focal length) grows, and as its bend grows. */
+    private fun lensSlopes(shot: Int, x: Double, y: Double, rotations: List<Rotation>, optics: Optics): Pair<Vec3, Vec3> {
         val step = 1e-4
-        val camera = camera(shot, scales)
+        val camera = camera(shot, optics)
+        val now = camera.direction(x, y)
         val longer = camera.copy(focal = camera.focal * exp(step)).direction(x, y)
-        return rotations[shot] * ((longer - camera.direction(x, y)) * (1 / step))
+        val bent = camera.copy(bend = camera.bend + step).direction(x, y)
+        return rotations[shot] * ((longer - now) * (1 / step)) to rotations[shot] * ((bent - now) * (1 / step))
     }
 
     private companion object {
@@ -340,5 +366,7 @@ internal class Aligner(
         val MATCH_SIGMA = radians(0.1)
         val SENSOR_SIGMA = radians(2.0)
         const val FOCAL_SIGMA = 0.03
+        const val BEND_SIGMA = 0.03
+        const val MAX_BEND = 0.12
     }
 }

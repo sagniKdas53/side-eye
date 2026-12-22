@@ -97,18 +97,47 @@ class Rotation private constructor(private val m: DoubleArray) {
     }
 }
 
-/** A lens without distortion, which is what Android delivers by default. Sizes and focal length are in pixels. */
-data class Camera(val width: Int, val height: Int, val focal: Double) {
+/**
+ * A lens. Sizes and focal length are in pixels. [bend] is how far straight lines still curve after the
+ * phone's own correction: below 0 they bulge outwards, above 0 they cave in, and 0 is a perfect lens.
+ */
+data class Camera(val width: Int, val height: Int, val focal: Double, val bend: Double = 0.0) {
     val centreX: Double get() = (width - 1) / 2.0
     val centreY: Double get() = (height - 1) / 2.0
     val fieldOfViewX: Double get() = 2 * atan(width / 2.0 / focal)
     val fieldOfViewY: Double get() = 2 * atan(height / 2.0 / focal)
 
-    fun direction(x: Double, y: Double) = Vec3((x - centreX) / focal, (y - centreY) / focal, 1.0).unit()
+    fun direction(x: Double, y: Double): Vec3 {
+        val dx = (x - centreX) / focal
+        val dy = (y - centreY) / focal
+        if (bend == 0.0) return Vec3(dx, dy, 1.0).unit()
+        // Newton's method finds the straight distance whose bent distance is the one in the picture.
+        val bent = sqrt(dx * dx + dy * dy)
+        var straight = bent
+        repeat(6) {
+            val slope = (1 + 3 * bend * straight * straight).coerceAtLeast(0.2)
+            straight -= (straight * (1 + bend * straight * straight) - bent) / slope
+        }
+        val scale = if (bent < 1e-9) 1.0 else straight / bent
+        return Vec3(dx * scale, dy * scale, 1.0).unit()
+    }
 
-    fun scaledTo(newWidth: Int, newHeight: Int) = Camera(newWidth, newHeight, focal * newWidth / width)
+    /**
+     * Multiply a direction's x/z and y/z by this to get its place in the picture, measured from the centre.
+     * Only for directions in front of the camera, where z is above 0.
+     */
+    fun reach(v: Vec3): Double {
+        if (bend == 0.0) return focal
+        val r2 = (v.x * v.x + v.y * v.y) / (v.z * v.z)
+        // Far outside the picture the formula would fold back into it.
+        return if (1 + 3 * bend * r2 <= 0.1) FAR else focal * (1 + bend * r2)
+    }
+
+    fun scaledTo(newWidth: Int, newHeight: Int) = Camera(newWidth, newHeight, focal * newWidth / width, bend)
 
     companion object {
+        private const val FAR = 1e9
+
         fun fromSensor(width: Int, height: Int, focalMm: Double, sensorWidthMm: Double) =
             Camera(width, height, focalMm / sensorWidthMm * width)
     }

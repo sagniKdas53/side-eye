@@ -1,6 +1,7 @@
 package io.github.sagnikdas53.sideeye
 
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.media.Image
 import android.os.Handler
@@ -20,9 +21,9 @@ class LiveCameras(
     private val onPreview: (PreviewFrame) -> Unit,
     private val onFailure: (String) -> Unit,
 ) : AutoCloseable {
-    private class Grab(val fromNs: Long, val wantMain: Boolean, val done: (Shot, Shot?) -> Unit) {
-        var wide: Shot? = null
-        var main: Shot? = null
+    private class Grab(val fromNs: Long, val wides: Int, val mains: Int, val done: (List<Shot>, List<Shot>) -> Unit) {
+        val wide = mutableListOf<Shot>()
+        val main = mutableListOf<Shot>()
     }
 
     private val thread = HandlerThread("live-cameras").apply { start() }
@@ -30,6 +31,10 @@ class LiveCameras(
     private var rig: CameraRig? = null
     private var grab: Grab? = null // Camera thread only.
     private var lastPreviewNs = 0L
+
+    /** How far each camera is amplifying its picture. Higher means darker surroundings and more noise. */
+    @Volatile private var mainIso = 0
+    @Volatile private var wideIso = 0
 
     lateinit var mainSize: PhotoSize
         private set
@@ -68,8 +73,8 @@ class LiveCameras(
             val wideDevice = rig.open(pair.wide.id)
             val mainSession = rig.configure(mainDevice, OutputConfiguration(mainSurface))
             val wideSession = rig.configure(wideDevice, OutputConfiguration(wideSurface))
-            rig.stream(mainSession, listOf(mainSurface)) {}
-            rig.stream(wideSession, listOf(wideSurface)) {}
+            rig.stream(mainSession, listOf(mainSurface)) { mainIso = it.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0 }
+            rig.stream(wideSession, listOf(wideSurface)) { wideIso = it.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0 }
             rig.await(firstMain, FIRST_FRAME_MS, "the 1x camera at $main")
             rig.await(firstWide, FIRST_FRAME_MS, "the 0.6x camera at $wide")
             mainSize = main
@@ -82,9 +87,14 @@ class LiveCameras(
         }
     }
 
-    /** Hands over the first picture from each lens taken at or after a time. Calls back on the camera thread. */
-    fun grab(fromNs: Long, wantMain: Boolean, done: (wide: Shot, main: Shot?) -> Unit) {
-        handler.post { grab = Grab(fromNs, wantMain, done) }
+    /**
+     * Hands over a quick burst from each lens, starting at a given time. The darker it is, the more pictures
+     * it takes, because merging them is what removes the noise. Calls back on the camera thread.
+     */
+    fun grab(fromNs: Long, wantMain: Boolean, done: (wide: List<Shot>, main: List<Shot>) -> Unit) {
+        val wides = if (wideIso > 800) 7 else if (wideIso > 200) 5 else 3
+        val mains = if (!wantMain) 0 else if (mainIso > 800) 3 else 1
+        handler.post { grab = Grab(fromNs, wides, mains, done) }
     }
 
     private fun onImage(image: Image, isMain: Boolean) {
@@ -94,12 +104,11 @@ class LiveCameras(
         }
         val current = grab ?: return
         if (image.timestamp < current.fromNs) return
-        if (isMain && current.wantMain && current.main == null) current.main = Shot.copy(image)
-        if (!isMain && current.wide == null) current.wide = Shot.copy(image)
-        val wide = current.wide ?: return
-        if (current.wantMain && current.main == null) return
+        if (isMain && current.main.size < current.mains) current.main += Shot.copy(image)
+        if (!isMain && current.wide.size < current.wides) current.wide += Shot.copy(image)
+        if (current.wide.size < current.wides || current.main.size < current.mains) return
         grab = null
-        current.done(wide, current.main)
+        current.done(current.wide, current.main)
     }
 
     private fun preview(image: Image): PreviewFrame {

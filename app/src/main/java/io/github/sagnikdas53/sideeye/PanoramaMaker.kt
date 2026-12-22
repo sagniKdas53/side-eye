@@ -28,6 +28,8 @@ class SavedShot(
     val rotation: Rotation,
     val moment: Int,
     val spot: Int,
+    /** How many pictures were merged into this one to remove noise. */
+    val merged: Int = 1,
 )
 
 class FinishedPanorama(val uri: Uri, val preview: Bitmap, val details: String)
@@ -73,10 +75,11 @@ class PanoramaMaker(private val store: PhotoStore) {
         appendLine("${area.width}x${area.height}, from a ${area.fullWidth}x${area.fullHeight} sphere")
         for ((lens, same) in shots.withIndex().groupBy { it.value.lens }) {
             val expected = same.first().value.camera
-            val found = panorama.cameras[same.first().index].focal
+            val found = panorama.cameras[same.first().index]
             appendLine(String.format(
-                Locale.US, "%s: %d shots of %dx%d, focal length %.0f px, corrected by %+.2f%%",
-                lens, same.size, expected.width, expected.height, expected.focal, (found / expected.focal - 1) * 100,
+                Locale.US, "%s: %d shots of %dx%d, each merged from %.1f, focal length %.0f px corrected by %+.2f%%, bend %+.3f",
+                lens, same.size, expected.width, expected.height, same.map { it.value.merged }.average(),
+                expected.focal, (found.focal / expected.focal - 1) * 100, found.bend,
             ))
         }
         appendLine(String.format(Locale.US, "Matches: %d, typical error %.3f degrees", panorama.matchCount, panorama.errorDegrees))

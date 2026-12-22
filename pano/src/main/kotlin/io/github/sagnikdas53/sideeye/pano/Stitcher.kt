@@ -187,8 +187,9 @@ class Panorama internal constructor(
                     mine = candidates.size == 1 || nearestOwner(d, candidates, owners) == i
                     if (mine) {
                         val v = inverse * d
-                        val px = v.x / v.z * camera.focal + camera.centreX
-                        val py = v.y / v.z * camera.focal + camera.centreY
+                        val reach = camera.reach(v)
+                        val px = v.x / v.z * reach + camera.centreX
+                        val py = v.y / v.z * reach + camera.centreY
                         run[length++] = colour(i, image, px, py, v, average, lowWidth, lx, ly, (x % LOW_STEP) / LOW_STEP.toFloat(), fy)
                     }
                 }
@@ -216,7 +217,7 @@ class Panorama internal constructor(
         val p01 = image.pixels[at + image.width]
         val p11 = image.pixels[at + image.width + 1]
         val lowCamera = low[i]
-        val lowFocal = cameras[i].focal * lowCamera.width / cameras[i].width
+        val lowFocal = cameras[i].reach(v) * lowCamera.width / cameras[i].width
         val sx = v.x / v.z * lowFocal + (lowCamera.width - 1) / 2.0
         val sy = v.y / v.z * lowFocal + (lowCamera.height - 1) / 2.0
         val corner = ly * lowWidth + lx
@@ -237,7 +238,7 @@ class Panorama internal constructor(
     private fun smallColour(from: List<Planes>, i: Int, channel: Int, d: Vec3): Float {
         val v = rotations[i].inverse() * d
         val small = from[i]
-        val focal = cameras[i].focal * small.width / cameras[i].width
+        val focal = cameras[i].reach(v) * small.width / cameras[i].width
         val light = gains[i][channel] * exp(falloffs[i][channel] * cornerLoss(v)).toFloat()
         return light * small.sample(
             channel, v.x / v.z * focal + (small.width - 1) / 2.0, v.y / v.z * focal + (small.height - 1) / 2.0,
@@ -249,7 +250,8 @@ class Panorama internal constructor(
         val v = rotations[i].inverse() * d
         if (v.z < 0.05) return -1.0
         val camera = cameras[i]
-        return 1 - maxOf(abs(v.x / v.z * camera.focal) / (camera.width / 2.0), abs(v.y / v.z * camera.focal) / (camera.height / 2.0))
+        val reach = camera.reach(v)
+        return 1 - maxOf(abs(v.x / v.z * reach) / (camera.width / 2.0), abs(v.y / v.z * reach) / (camera.height / 2.0))
     }
 
     private fun bestShot(d: Vec3, candidates: IntArray? = null): Int {
@@ -335,7 +337,9 @@ object Stitcher {
             onProgress((i + 1f) / shots.size)
         }
         val alignment = Aligner(small, shots.map { it.rotation }, leaders(shots), shots.map { it.spot }).align()
-        val cameras = shots.map { it.camera.copy(focal = it.camera.focal * alignment.focalScales.getValue(it.lens)) }
+        val cameras = shots.map {
+            it.camera.copy(focal = it.camera.focal * alignment.focalScales.getValue(it.lens), bend = alignment.bends.getValue(it.lens))
+        }
         val light = evenLight(shots.map { it.lens }, low, cameras, alignment.rotations)
         return Panorama(
             shots, low, sharp, alignment.rotations, cameras, light.gains, light.falloffs,
@@ -376,10 +380,11 @@ object Stitcher {
             val d = Vec3.of(n * GOLDEN_ANGLE % (2 * PI), asin(1 - (2 * n + 1.0) / GAIN_POINTS))
             val seen = low.indices.mapNotNull { i ->
                 val v = inverses[i] * d
-                val focal = cameras[i].focal * low[i].width / cameras[i].width
+                if (v.z < 0.05) return@mapNotNull null
+                val focal = cameras[i].reach(v) * low[i].width / cameras[i].width
                 val x = v.x / v.z * focal
                 val y = v.y / v.z * focal
-                if (v.z < 0.05 || abs(x) > low[i].width * 0.47 || abs(y) > low[i].height * 0.47) null
+                if (abs(x) > low[i].width * 0.47 || abs(y) > low[i].height * 0.47) null
                 else Seen(i, cornerLoss(v), FloatArray(3) { c ->
                     low[i].sample(c, x + (low[i].width - 1) / 2.0, y + (low[i].height - 1) / 2.0)
                 })

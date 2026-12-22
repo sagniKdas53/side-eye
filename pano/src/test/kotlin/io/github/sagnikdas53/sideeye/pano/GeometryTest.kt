@@ -17,6 +17,15 @@ class GeometryTest {
         assertTrue("The right of the picture should be to the right", (pose * Vec3(0.1, 0.0, 1.0)).yaw > 0.7)
     }
 
+    @Test fun bentLensSeesAndDrawsTheSamePlace() {
+        val camera = Camera(3280, 2464, 1497.0, bend = -0.06)
+        for ((x, y) in listOf(0.0 to 0.0, 1639.5 to 1231.5, 3000.0 to 200.0)) {
+            val d = camera.direction(x, y)
+            assertEquals(x, d.x / d.z * camera.reach(d) + camera.centreX, 0.01)
+            assertEquals(y, d.y / d.z * camera.reach(d) + camera.centreY, 0.01)
+        }
+    }
+
     @Test fun rotationSurvivesARoundTrip() {
         val v = Vec3(0.3, -0.2, 0.5)
         same(v, Rotation.around(v).toVector())

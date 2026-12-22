@@ -18,12 +18,12 @@ class StitcherTest {
     /** Takes a picture of the made-up world, with the errors a phone would add. */
     private fun shoot(
         lens: String, camera: Camera, truth: Rotation, sensorErrorDegrees: Double, trueFocal: Double,
-        moment: Int, spot: Int = moment, person: Vec3? = null,
+        moment: Int, spot: Int = moment, bend: Double = 0.0, person: Vec3? = null,
     ): Truth {
         fun error() = radians(random.nextGaussian() * sensorErrorDegrees)
         val sensed = Rotation.around(Vec3(error(), error(), error())) * truth
         val image = Scene.photograph(
-            camera.copy(focal = camera.focal * trueFocal), truth,
+            camera.copy(focal = camera.focal * trueFocal, bend = bend), truth,
             gain = 0.85 + 0.3 * random.nextDouble(), vignette = 0.15, person = person,
         )
         return Truth(Shot(lens, camera, sensed, moment, spot) { image }, truth)
@@ -44,12 +44,14 @@ class StitcherTest {
     @Test fun rebuildsAFullSphereFromBothLenses() {
         val shots = ShotPlan.sphere(wide.fieldOfViewX, wide.fieldOfViewY).flatMapIndexed { moment, target ->
             val pose = Rotation.looking(target.yaw, target.pitch)
-            listOf(shoot("wide", wide, pose, 1.0, 1.015, moment), shoot("main", main, pose, 1.0, 0.99, moment))
+            listOf(shoot("wide", wide, pose, 1.0, 1.015, moment, bend = -0.04), shoot("main", main, pose, 1.0, 0.99, moment))
         }
         val panorama = Stitcher.align(shots.map { it.shot })
         val worst = worstErrorDegrees(panorama, shots)
         assertTrue("Worst rotation error is $worst degrees", worst < 0.15)
         assertEquals(wide.focal * 1.015, panorama.cameras.first().focal, wide.focal * 0.003)
+
+        assertEquals(-0.04, panorama.cameras.first().bend, 0.005)
 
         val area = panorama.area(1024)
         assertEquals(PanoramaArea(1024, 0, 0, 1024, 512), area)
@@ -76,7 +78,7 @@ class StitcherTest {
     private fun crowdedView(rounds: Int): Panorama {
         val shots = (0 until rounds).flatMap { round ->
             listOf(-0.7, 0.0, 0.7).mapIndexed { i, yaw ->
-                shoot("wide", wide, Rotation.looking(yaw + 0.05 * round, 0.0), 0.5, 1.0, round * 3 + i, i, Vec3.of(-0.35 + 0.35 * round, -0.1))
+                shoot("wide", wide, Rotation.looking(yaw + 0.05 * round, 0.0), 0.5, 1.0, round * 3 + i, i, person = Vec3.of(-0.35 + 0.35 * round, -0.1))
             }
         }
         return Stitcher.align(shots.map { it.shot })

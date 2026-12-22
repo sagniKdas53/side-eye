@@ -19,6 +19,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.TextView
+import io.github.sagnikdas53.sideeye.pano.BurstMerger
 import io.github.sagnikdas53.sideeye.pano.Camera
 import io.github.sagnikdas53.sideeye.pano.CaptureGuide
 import io.github.sagnikdas53.sideeye.pano.PhoneAxes
@@ -228,8 +229,8 @@ class CaptureActivity : Activity(), SensorEventListener {
         }
         val pointing = current.level * phone
         view.showGuide(current.guide, pointing)
-        // Two unsaved pairs are about 60 MB, so let the phone catch up before taking more.
-        if (current.grabbing || waitingToSave.get() > 1) return
+        // A burst in the dark is about 140 MB, so let the phone save one before taking the next.
+        if (current.grabbing || waitingToSave.get() > 0) return
         val spot = current.guide.spotToShoot(frame.timestampNs, pointing * FORWARD, poses.speedAt(time)) ?: return
         takeShots(current, spot, frame.timestampNs)
     }
@@ -251,14 +252,14 @@ class CaptureActivity : Activity(), SensorEventListener {
                 val moment = current.moments++
                 val placed = listOfNotNull(
                     place(current, lenses.wide, WIDE, wide, moment, spot),
-                    main?.let { place(current, lenses.main, MAIN, it, moment, spot) },
+                    if (wantMain) place(current, lenses.main, MAIN, main, moment, spot) else null,
                 )
-                // The hand moved while the picture was taken, so stay on this dot and try again.
-                if (placed.size < (if (main == null) 1 else 2)) {
+                // The hand moved while the pictures were taken, so stay on this dot and try again.
+                if (placed.size < (if (wantMain) 2 else 1)) {
                     waitingToSave.decrementAndGet()
                     return@runOnUiThread
                 }
-                current.guide.took(spot, wide.timestampNs)
+                current.guide.took(spot, wide.last().timestampNs)
                 getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
                 save(current, placed)
                 showState()
@@ -267,20 +268,25 @@ class CaptureActivity : Activity(), SensorEventListener {
         }
     }
 
-    private fun place(current: Capture, lens: Lens, name: String, shot: Shot, moment: Int, spot: Int): Pair<SavedShot, Shot>? {
-        val time = poses.timeFor(shot.timestampNs) ?: return null
-        val phone = poses.at(time) ?: return null
-        if (poses.speedAt(time) > MAX_BLUR_SPEED) return null
+    /** Drops blurred pictures from a burst. The first sharp one decides the direction. Null if none is sharp. */
+    private fun place(current: Capture, lens: Lens, name: String, burst: List<Shot>, moment: Int, spot: Int): Pair<SavedShot, List<Shot>>? {
+        val steady = burst.filter { shot -> poses.timeFor(shot.timestampNs)?.let { poses.speedAt(it) < MAX_BLUR_SPEED } == true }
+        val first = steady.firstOrNull() ?: return null
+        val phone = poses.timeFor(first.timestampNs)?.let(poses::at) ?: return null
         val rotation = current.level * phone * PhoneAxes.rearCamera(lens.sensorOrientation)
         val file = File(current.folder, "${moment}_$name.jpg")
-        return SavedShot(file, name, camera(lens, shot.size), rotation, moment, spot) to shot
+        return SavedShot(file, name, camera(lens, first.size), rotation, moment, spot, steady.size) to steady
     }
 
-    private fun save(current: Capture, placed: List<Pair<SavedShot, Shot>>) {
+    private fun save(current: Capture, placed: List<Pair<SavedShot, List<Shot>>>) {
         current.shots += placed.map { it.first }
         writer.execute {
             try {
-                for ((saved, shot) in placed) shot.writeJpeg(saved.file, SHOT_QUALITY)
+                for ((saved, burst) in placed) {
+                    val first = burst.first()
+                    val merged = BurstMerger.merge(burst.map { it.nv21 }, first.size.width, first.size.height)
+                    Shot(first.size, first.timestampNs, merged).writeJpeg(saved.file, SHOT_QUALITY)
+                }
             } catch (e: Exception) {
                 placed.forEach { it.first.file.delete() }
                 runOnUiThread { status.text = getString(R.string.save_failed, describe(e)) }

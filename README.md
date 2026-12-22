@@ -31,6 +31,9 @@ The `pano` module turns shots from both lenses into one picture that can grow wi
 sphere. It is plain Kotlin, so it is tested without a phone.
 
 - **Direction:** the motion sensor gives a rough direction for each shot, and matching detail corrects it.
+- **Noise:** every shot is merged from a quick burst: 3 to 7 pictures from the 0.6x lens, depending on how dark it
+  is. Anything that moves during the burst comes from its first picture alone.
+- **Distortion:** the overlaps show how much each lens still bends straight lines, and drawing undoes it.
 - **Lenses:** the 0.6x shots give reach. The 1x shots replace them wherever they add detail.
 - **People:** where most shots agree on what is in a direction, the ones that show someone passing are not
   used. This needs three or more shots of the same spot from different moments. Where the shots cannot settle

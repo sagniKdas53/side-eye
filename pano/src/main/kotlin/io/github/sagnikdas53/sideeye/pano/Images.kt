@@ -1,6 +1,7 @@
 package io.github.sagnikdas53.sideeye.pano
 
 import java.util.stream.IntStream
+import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.roundToInt
 
@@ -22,32 +23,44 @@ internal class Planes(val width: Int, val height: Int, val channels: Array<Float
     })
 
     companion object {
-        /** Shrinks by averaging whole areas, so fine detail does not turn into false patterns. */
+        /**
+         * Shrinks by averaging areas, so fine detail does not turn into false patterns. Pixels on the border
+         * of two areas count partly for each. Rounding them to one side would shift the picture slightly,
+         * which is enough to spoil the alignment.
+         */
         fun shrink(image: RgbImage, width: Int, height: Int): Planes {
+            val across = Areas(image.width, width)
+            val down = Areas(image.height, height)
             val out = Array(3) { FloatArray(width * height) }
             parallel(height) { y ->
-                val y0 = (y.toLong() * image.height / height).toInt()
-                val y1 = maxOf(y0 + 1, ((y + 1L) * image.height / height).toInt())
-                for (x in 0 until width) {
-                    val x0 = (x.toLong() * image.width / width).toInt()
-                    val x1 = maxOf(x0 + 1, ((x + 1L) * image.width / width).toInt())
-                    var r = 0L
-                    var g = 0L
-                    var b = 0L
-                    for (sy in y0 until y1) for (sx in x0 until x1) {
-                        val p = image.pixels[sy * image.width + sx]
-                        r += p shr 16 and 255
-                        g += p shr 8 and 255
-                        b += p and 255
+                val row = FloatArray(image.width * 3)
+                for (sy in down.first[y]..down.last[y]) {
+                    val weight = down.weight(y, sy)
+                    for (x in 0 until image.width) {
+                        val p = image.pixels[sy * image.width + x]
+                        row[3 * x] += weight * (p shr 16 and 255)
+                        row[3 * x + 1] += weight * (p shr 8 and 255)
+                        row[3 * x + 2] += weight * (p and 255)
                     }
-                    val n = ((y1 - y0) * (x1 - x0)).toFloat()
-                    out[0][y * width + x] = r / n
-                    out[1][y * width + x] = g / n
-                    out[2][y * width + x] = b / n
+                }
+                for (x in 0 until width) for (sx in across.first[x]..across.last[x]) {
+                    val weight = across.weight(x, sx)
+                    for (c in 0..2) out[c][y * width + x] += weight * row[3 * sx + c]
                 }
             }
             return Planes(width, height, out)
         }
+    }
+
+    /** Which source pixels each new pixel covers along one side. */
+    private class Areas(from: Int, to: Int) {
+        private val size = from.toDouble() / to
+        val first = IntArray(to) { (it * size).toInt() }
+        val last = IntArray(to) { (ceil((it + 1) * size - 1e-6).toInt() - 1).coerceIn(first[it], from - 1) }
+
+        /** The share of new pixel [at] that comes from source pixel [source]. */
+        fun weight(at: Int, source: Int) =
+            ((minOf(source + 1.0, (at + 1) * size) - maxOf(source.toDouble(), at * size)) / size).toFloat()
     }
 }
 
