@@ -78,7 +78,7 @@ class CaptureActivity : Activity(), SensorEventListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mainButton.setOnClickListener { onMainButton() }
         shareButton.setOnClickListener { finished?.let { sharePicture(it.uri) } }
-        detailsButton.setOnClickListener { finished?.let { shareText(it.details) } }
+        detailsButton.setOnClickListener { finished?.let { shareText(it.details + "\n\n" + lensReport()) } }
         testButton.setOnClickListener { startActivity(Intent(this, CameraTestActivity::class.java)) }
         // Shots left over from a capture that was never finished.
         if (savedInstanceState == null) shotsFolder().deleteRecursively()
@@ -379,6 +379,12 @@ class CaptureActivity : Activity(), SensorEventListener {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         startActivity(Intent.createChooser(send, getString(R.string.share_picture)))
     }
+
+    private fun lensReport() = pair?.let { lenses ->
+        listOf(WIDE to lenses.wide, MAIN to lenses.main).joinToString("\n") { (name, lens) ->
+            "$name camera #${lens.id}: ${lens.processing?.describe()}"
+        }
+    }.orEmpty()
 
     private fun shareText(text: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)

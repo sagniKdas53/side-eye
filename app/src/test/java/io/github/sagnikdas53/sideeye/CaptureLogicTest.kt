@@ -56,4 +56,10 @@ class CaptureLogicTest {
         assertTrue(report.verdict.startsWith("Not at the same time"))
         assertTrue(report.verdict.contains("1.5 s"))
     }
+
+    @Test fun reportSaysWhetherRawPhotosAreAvailable() {
+        val none = Processing(null, PhotoSize(3280, 2464), true, false, true, false)
+        assertTrue(none.describe().contains("raw photos no"))
+        assertTrue(none.copy(raw = PhotoSize(3280, 2464)).describe().contains("raw photos 3280x2464"))
+    }
 }

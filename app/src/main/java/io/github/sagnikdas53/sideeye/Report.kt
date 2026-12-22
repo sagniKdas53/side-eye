@@ -69,6 +69,7 @@ data class Report(
         if (lens.physicalIds.isNotEmpty()) append(", combines ${lens.physicalIds.sorted().joinToString("+")}")
         if (lens.minZoom < 1f) append(String.format(Locale.US, ", zooms out to %.2fx", lens.minZoom))
         if (!lens.takesPhotos) append(", not a photo camera")
+        lens.processing?.let { append("\n     ${it.describe()}") }
     }
 
     companion object {
