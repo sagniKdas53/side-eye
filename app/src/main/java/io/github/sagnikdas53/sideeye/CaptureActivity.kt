@@ -39,6 +39,7 @@ class CaptureActivity : Activity(), SensorEventListener {
     private lateinit var mainButton: Button
     private lateinit var shareButton: Button
     private lateinit var detailsButton: Button
+    private lateinit var shotsButton: Button
     private lateinit var testButton: Button
     private lateinit var crowd: CheckBox
     private lateinit var result: ImageView
@@ -72,14 +73,18 @@ class CaptureActivity : Activity(), SensorEventListener {
         mainButton = findViewById(R.id.mainButton)
         shareButton = findViewById(R.id.share)
         detailsButton = findViewById(R.id.details)
+        shotsButton = findViewById(R.id.shots)
         testButton = findViewById(R.id.cameraTest)
         crowd = findViewById(R.id.crowd)
         result = findViewById(R.id.result)
         sensors = getSystemService(SensorManager::class.java)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mainButton.setOnClickListener { onMainButton() }
-        shareButton.setOnClickListener { finished?.let { sharePicture(it.uri) } }
+        shareButton.setOnClickListener { finished?.let { shareFile(it.uri, "image/jpeg", R.string.share_picture) } }
         detailsButton.setOnClickListener { finished?.let { shareText(it.details + "\n\n" + lensReport()) } }
+        shotsButton.setOnClickListener {
+            finished?.shots?.let { shareFile(it, "application/zip", R.string.share_shots) }
+        }
         testButton.setOnClickListener { startActivity(Intent(this, CameraTestActivity::class.java)) }
         // Shots left over from a capture that was never finished.
         if (savedInstanceState == null) shotsFolder().deleteRecursively()
@@ -345,6 +350,7 @@ class CaptureActivity : Activity(), SensorEventListener {
         result.visibility = if (done != null) View.VISIBLE else View.GONE
         shareButton.visibility = result.visibility
         detailsButton.visibility = result.visibility
+        shotsButton.visibility = if (done?.shots != null) View.VISIBLE else View.GONE
         val idle = current == null && done == null && !joining
         crowd.visibility = if (idle) View.VISIBLE else View.GONE
         testButton.visibility = crowd.visibility
@@ -380,10 +386,10 @@ class CaptureActivity : Activity(), SensorEventListener {
     private fun acrossUprightPhone(camera: Camera, lens: Lens) =
         if (lens.sensorOrientation % 180 == 0) camera.fieldOfViewX else camera.fieldOfViewY
 
-    private fun sharePicture(uri: Uri) {
-        val send = Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
+    private fun shareFile(uri: Uri, type: String, title: Int) {
+        val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(Intent.createChooser(send, getString(R.string.share_picture)))
+        startActivity(Intent.createChooser(send, getString(title)))
     }
 
     private fun lensReport() = pair?.let { lenses ->

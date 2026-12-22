@@ -19,7 +19,8 @@ internal class Movement private constructor(private val marked: List<BitSet>, va
         private const val WIDTH = 1024
         private const val HEIGHT = WIDTH / 2
         private const val GROW = 3 // Cells, about 1 degree, to take in soft edges and shadows.
-        private const val TOLERANCE = 30f
+        private const val TOLERANCE = 24f
+        private val LOOSE = radians(0.6)
         private const val BLOCK = 32 // Cells in one side of a reported area, about 11 degrees.
         private const val MIN_CELLS = 40
         private val WHOLE = PanoramaArea(WIDTH, 0, 0, WIDTH, HEIGHT)
@@ -32,7 +33,8 @@ internal class Movement private constructor(private val marked: List<BitSet>, va
 
         /**
          * [moments] tells which shots were taken together, because those agree without proving anything.
-         * [edge] and [colour] look into a shot in a given direction.
+         * [edge] and [colour] look into a shot in a given direction. Colours are compared as the range found
+         * within [LOOSE] of the direction, so an edge that is slightly out of place does not count as movement.
          */
         fun find(moments: List<Int>, edge: (Int, Vec3) -> Double, colour: (Int, Vec3) -> FloatArray): Movement {
             val rows = Array(HEIGHT) { emptyList<Pair<Int, Int>>() }
@@ -45,7 +47,8 @@ internal class Movement private constructor(private val marked: List<BitSet>, va
                     val voters = moments.indices.filter { edge(it, d) > 0.01 }.groupBy { moments[it] }.values
                         .map { shots -> shots.maxBy { edge(it, d) } }
                     if (voters.size < 2) continue
-                    val colours = voters.map { colour(it, d) }
+                    val around = nearby(d)
+                    val colours = voters.map { shot -> Range(around.map { colour(shot, it) }) }
                     val agreeing = colours.indices.map { i -> colours.indices.filter { near(colours[i], colours[it]) } }
                         .maxBy { it.size }
                     if (agreeing.size == voters.size) continue
@@ -73,9 +76,23 @@ internal class Movement private constructor(private val marked: List<BitSet>, va
             return Movement(marked, unsettled)
         }
 
-        private fun near(a: FloatArray, b: FloatArray): Boolean {
+        private class Range(colours: List<FloatArray>) {
+            val low = FloatArray(3) { c -> colours.minOf { it[c] } }
+            val high = FloatArray(3) { c -> colours.maxOf { it[c] } }
+        }
+
+        private fun nearby(d: Vec3): List<Vec3> {
+            val side = (if (abs(d.z) < 0.9) d cross Vec3(0.0, 0.0, 1.0) else d cross Vec3(1.0, 0.0, 0.0)).unit() * LOOSE
+            val up = (side cross d)
+            return listOf(d, d + side, d - side, d + up, d - up)
+        }
+
+        private fun near(a: Range, b: Range): Boolean {
             var sum = 0f
-            for (c in 0..2) sum += (a[c] - b[c]) * (a[c] - b[c])
+            for (c in 0..2) {
+                val gap = maxOf(a.low[c] - b.high[c], b.low[c] - a.high[c], 0f)
+                sum += gap * gap
+            }
             return sqrt(sum) < TOLERANCE
         }
     }

@@ -18,6 +18,7 @@
     <string name="progress">%1$s: %2$d%%</string>
     <string name="crowd">People are walking around (takes 3 shots at each dot, to leave them out)</string>
     <string name="camera_test">Camera test</string>
+    <string name="share_shots">Share shots</string>
     <string name="share_picture">Share picture</string>
     <string name="finished_panorama">Finished panorama</string>
     <string name="opening">Opening both cameras…</string>

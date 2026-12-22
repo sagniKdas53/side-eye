@@ -7,6 +7,7 @@ import io.github.sagnikdas53.sideeye.pano.PhoneAxes
 import io.github.sagnikdas53.sideeye.pano.Rotation
 import io.github.sagnikdas53.sideeye.pano.Vec3
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -60,6 +61,7 @@ class PanoramaMakerTest {
         assertTrue("Sky should be on top", Color.blue(sky) > Color.red(sky))
         assertTrue("Ground should be below", Color.red(ground) > Color.blue(ground))
         assertTrue(made.details, made.details.contains("motion sensor only: 0"))
+        assertNotNull("The shots should be saved for sharing", made.shots)
         assertEquals(1, Regex("0.6x: 3 shots of 816x612").findAll(made.details).count())
     }
 }

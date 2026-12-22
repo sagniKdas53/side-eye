@@ -50,6 +50,9 @@ class Rotation private constructor(private val m: DoubleArray) {
 
     fun inverse() = Rotation(doubleArrayOf(m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]))
 
+    /** The nine numbers of the matrix, row by row. */
+    fun toRows(): DoubleArray = m.copyOf()
+
     /** The rotation as an axis whose length is the angle. Not valid close to half a turn. */
     fun toVector(): Vec3 {
         val v = Vec3(m[7] - m[5], m[2] - m[6], m[3] - m[1]) * 0.5

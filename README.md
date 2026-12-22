@@ -11,6 +11,9 @@ a panorama so gallery apps can let you look around in it.
 
 If people are walking around, tick the box before you start. The app then takes three shots at each dot.
 
+Next to each panorama, the app saves small copies of the shots and their directions as a zip file in
+`Downloads`. **Share shots** sends that file, which is what is needed to work on a panorama that joined badly.
+
 ## Camera test
 
 Android phones differ in whether they let an app use two rear cameras together, so **Camera test** tries each
@@ -23,7 +26,7 @@ way on the phone in hand and reports what worked:
 4. **Reopen:** one camera, then the other. This is the slowest fallback.
 
 The report shows the time between the two pictures for each way that worked. The best pair is saved to
-`Pictures/SideEye`. The app has no internet permission. The report leaves the phone only if you share it.
+`Pictures/SideEye`. The app has no internet permission. Reports and shots leave the phone only if you share them.
 
 ## Stitching
 

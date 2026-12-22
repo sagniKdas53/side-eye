@@ -11,6 +11,7 @@ import android.graphics.YuvImage
 import android.media.ExifInterface
 import android.media.Image
 import android.net.Uri
+import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 import java.io.IOException
@@ -119,19 +120,21 @@ class PhotoStore(private val context: Context) {
         }
     }
 
-    /** Adds a JPEG to the gallery and returns where it is. */
-    fun publish(name: String, write: (OutputStream) -> Unit): Uri {
+    /** Adds a JPEG to the gallery, or a zip file to the downloads, and returns where it is. */
+    fun publish(name: String, zip: Boolean = false, write: (OutputStream) -> Unit): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, FOLDER)
+            put(MediaStore.Images.Media.MIME_TYPE, if (zip) "application/zip" else "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, if (zip) Environment.DIRECTORY_DOWNLOADS else FOLDER)
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IOException("The gallery refused the photo")
+        val uri = resolver.insert(
+            if (zip) MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values,
+        )
+            ?: throw IOException("The phone refused to save $name")
         try {
-            val output = resolver.openOutputStream(uri) ?: throw IOException("The gallery refused the photo")
+            val output = resolver.openOutputStream(uri) ?: throw IOException("The phone refused to save $name")
             output.use(write)
             resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
             return uri

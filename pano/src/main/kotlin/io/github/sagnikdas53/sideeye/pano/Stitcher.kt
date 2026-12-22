@@ -1,6 +1,5 @@
 package io.github.sagnikdas53.sideeye.pano
 
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
@@ -149,20 +148,21 @@ class Panorama internal constructor(
             }
         }
 
-        val owners = (owner.asSequence() + sliverOwners(area, owner, lowWidth)).filter { it >= 0 }.toSet().toIntArray()
+        val cells = cellOwners(area, owner, lowWidth)
+        val owners = cells.flatMapTo(HashSet()) { row -> row.flatMapTo(HashSet()) { it.asIterable() } }.filter { it >= 0 }
         for ((done, i) in owners.withIndex()) {
             val image = shots[i].load()
             check(image.width == shots[i].camera.width && image.height == shots[i].camera.height) {
                 "Shot $i changed size since it was aligned"
             }
-            parallel(area.height) { y -> renderRow(i, image, area, y, owners, owner, average, lowWidth, sink) }
+            parallel(area.height) { y -> renderRow(i, image, area, y, cells[y / LOW_STEP], average, lowWidth, sink) }
             onProgress((done + 1f) / owners.size)
         }
     }
 
     private fun renderRow(
-        i: Int, image: RgbImage, area: PanoramaArea, y: Int, owners: IntArray,
-        owner: IntArray, average: Array<FloatArray>, lowWidth: Int, sink: PanoramaSink,
+        i: Int, image: RgbImage, area: PanoramaArea, y: Int, cells: Array<IntArray>,
+        average: Array<FloatArray>, lowWidth: Int, sink: PanoramaSink,
     ) {
         val pitch = PI / 2 - (area.top + y + 0.5) / area.fullHeight * PI
         val cosPitch = cos(pitch)
@@ -173,32 +173,28 @@ class Panorama internal constructor(
         val fy = (y % LOW_STEP) / LOW_STEP.toFloat()
         val run = IntArray(area.width)
         var length = 0
-        var candidates = NONE
-        for (x in 0..area.width) {
-            var mine = false
-            if (x < area.width) {
-                val lx = x / LOW_STEP
-                if (x % LOW_STEP == 0) candidates = cornerOwners(owner, lowWidth, lx, ly)
-                // Only a cell whose corners all belong to one other shot can be skipped.
-                if (candidates.size > 1 || candidates[0] == i) {
-                    val yaw = (area.left + x + 0.5) / area.fullWidth * 2 * PI - PI
-                    val d = Vec3(cosPitch * sin(yaw), cosPitch * cos(yaw), sinPitch)
-                    // A cell inside one shot at every corner may bulge out of it by a hair, which the edge pixels cover.
-                    mine = candidates.size == 1 || nearestOwner(d, candidates, owners) == i
-                    if (mine) {
-                        val v = inverse * d
-                        val reach = camera.reach(v)
-                        val px = v.x / v.z * reach + camera.centreX
-                        val py = v.y / v.z * reach + camera.centreY
-                        run[length++] = colour(i, image, px, py, v, average, lowWidth, lx, ly, (x % LOW_STEP) / LOW_STEP.toFloat(), fy)
-                    }
+        var end = 0 // Where the current run stops.
+        for (lx in cells.indices) {
+            val candidates = cells[lx]
+            if (i !in candidates) continue
+            for (x in lx * LOW_STEP until minOf((lx + 1) * LOW_STEP, area.width)) {
+                val yaw = (area.left + x + 0.5) / area.fullWidth * 2 * PI - PI
+                val d = Vec3(cosPitch * sin(yaw), cosPitch * cos(yaw), sinPitch)
+                // A cell inside one shot at every corner may bulge out of it by a hair, which the edge pixels cover.
+                if (candidates.size > 1 && bestShot(d, candidates) != i) continue
+                if (x != end && length > 0) {
+                    sink.write(end - length, y, run, length)
+                    length = 0
                 }
-            }
-            if (!mine && length > 0) {
-                sink.write(x - length, y, run, length)
-                length = 0
+                val v = inverse * d
+                val reach = camera.reach(v)
+                val px = v.x / v.z * reach + camera.centreX
+                val py = v.y / v.z * reach + camera.centreY
+                run[length++] = colour(i, image, px, py, v, average, lowWidth, lx, ly, (x % LOW_STEP) / LOW_STEP.toFloat(), fy)
+                end = x + 1
             }
         }
+        if (length > 0) sink.write(end - length, y, run, length)
     }
 
     private fun colour(
@@ -275,24 +271,28 @@ class Panorama internal constructor(
         return best
     }
 
-    /** Shots that own a few pixels between the corner points, where none of the corner shots reach. */
-    private fun sliverOwners(area: PanoramaArea, owner: IntArray, lowWidth: Int): Set<Int> {
-        val found = ConcurrentHashMap.newKeySet<Int>()
-        parallel(area.height) { y ->
-            for (x in 0 until area.width) {
-                val corners = cornerOwners(owner, lowWidth, x / LOW_STEP, y / LOW_STEP)
-                if (corners.size == 1) continue
-                val d = area.direction(x.toDouble(), y.toDouble())
-                if (bestShot(d, corners) < 0) found += bestShot(d)
+    /**
+     * Which shots may own pixels in each cell: those that own its corners, and any that own a sliver
+     * between the corners where none of the corner shots reach.
+     */
+    private fun cellOwners(area: PanoramaArea, owner: IntArray, lowWidth: Int): Array<Array<IntArray>> {
+        val single = Array(shots.size + 1) { intArrayOf(it - 1) }
+        val rows = Array((area.height + LOW_STEP - 1) / LOW_STEP) { emptyArray<IntArray>() }
+        parallel(rows.size) { ly ->
+            rows[ly] = Array((area.width + LOW_STEP - 1) / LOW_STEP) { lx ->
+                val corners = cornerOwners(owner, lowWidth, lx, ly)
+                if (corners.size == 1) return@Array single[corners[0] + 1]
+                val extra = mutableSetOf<Int>()
+                for (y in ly * LOW_STEP until minOf((ly + 1) * LOW_STEP, area.height)) {
+                    for (x in lx * LOW_STEP until minOf((lx + 1) * LOW_STEP, area.width)) {
+                        val d = area.direction(x.toDouble(), y.toDouble())
+                        if (corners.none { it >= 0 && edgeDistance(it, d) > 0 }) extra += bestShot(d)
+                    }
+                }
+                corners + extra.filter { it >= 0 && it !in corners }
             }
         }
-        return found
-    }
-
-    /** Looks beyond the corner shots only for the slivers that none of them reach. */
-    private fun nearestOwner(d: Vec3, corners: IntArray, all: IntArray): Int {
-        val best = bestShot(d, corners)
-        return if (best >= 0) best else bestShot(d, all)
+        return rows
     }
 
     private fun cornerOwners(owner: IntArray, lowWidth: Int, lx: Int, ly: Int): IntArray {
@@ -309,7 +309,6 @@ class Panorama internal constructor(
         const val LOW_STEP = 8
         const val LOW_REACH = 0.1
         const val SHARPER = 0.95
-        val NONE = IntArray(0)
     }
 }
 

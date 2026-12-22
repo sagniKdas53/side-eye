@@ -14,9 +14,12 @@ import io.github.sagnikdas53.sideeye.pano.Stitcher
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.sqrt
 import io.github.sagnikdas53.sideeye.pano.Shot as PanoramaShot
 
@@ -32,7 +35,13 @@ class SavedShot(
     val merged: Int = 1,
 )
 
-class FinishedPanorama(val uri: Uri, val preview: Bitmap, val details: String)
+class FinishedPanorama(
+    val uri: Uri,
+    val preview: Bitmap,
+    val details: String,
+    /** Small copies of the shots and their directions, for working on the joining. Null if they could not be saved. */
+    val shots: Uri?,
+)
 
 /** Joins saved shots into one picture and puts it in the gallery. Slow, so run it on a worker thread. */
 class PanoramaMaker(private val store: PhotoStore) {
@@ -60,7 +69,33 @@ class PanoramaMaker(private val store: PhotoStore) {
             bitmap, (area.width * scale).toInt().coerceAtLeast(1), (area.height * scale).toInt().coerceAtLeast(1), true,
         )
         if (preview !== bitmap) bitmap.recycle()
-        return FinishedPanorama(uri, preview, details(shots, panorama, area, aligned - started, SystemClock.elapsedRealtime() - aligned))
+        val details = details(shots, panorama, area, aligned - started, SystemClock.elapsedRealtime() - aligned)
+        val zip = runCatching {
+            store.publish(name.replace("panorama.jpg", "shots.zip"), zip = true) { writeShots(shots, details, it) }
+        }.getOrNull()
+        return FinishedPanorama(uri, preview, details, zip)
+    }
+
+    private fun writeShots(shots: List<SavedShot>, details: String, output: OutputStream) = ZipOutputStream(output).use { zip ->
+        val list = StringBuilder("file,lens,width,height,focal,spot,moment,merged,rotation row by row (9)\n")
+        for (shot in shots) {
+            val whole = BitmapFactory.decodeFile(shot.file.path) ?: continue
+            val scale = minOf(1.0, SHARED_FOCAL / shot.camera.focal)
+            val small = Bitmap.createScaledBitmap(whole, (whole.width * scale).toInt(), (whole.height * scale).toInt(), true)
+            zip.putNextEntry(ZipEntry(shot.file.name))
+            small.compress(Bitmap.CompressFormat.JPEG, 88, zip)
+            zip.closeEntry()
+            if (small !== whole) whole.recycle()
+            val camera = shot.camera.scaledTo(small.width, small.height)
+            small.recycle()
+            list.append("${shot.file.name},${shot.lens},${camera.width},${camera.height},${camera.focal},")
+                .append("${shot.spot},${shot.moment},${shot.merged},${shot.rotation.toRows().joinToString(",")}\n")
+        }
+        for ((name, text) in listOf("shots.csv" to list.toString(), "report.txt" to details)) {
+            zip.putNextEntry(ZipEntry(name))
+            zip.write(text.toByteArray())
+            zip.closeEntry()
+        }
     }
 
     private fun load(file: File): RgbImage {
@@ -84,13 +119,14 @@ class PanoramaMaker(private val store: PhotoStore) {
         }
         appendLine(String.format(Locale.US, "Matches: %d, typical error %.3f degrees", panorama.matchCount, panorama.errorDegrees))
         appendLine("Shots placed by motion sensor only: ${shots.size - panorama.matchedShots}")
-        appendLine("Areas where someone moved and stayed in: ${panorama.unsettled.size}")
+        appendLine("Areas where shots disagree: ${panorama.unsettled.size}")
         append(String.format(Locale.US, "Lining up took %.1f s, drawing %.1f s", alignMs / 1000.0, drawMs / 1000.0))
     }
 
     companion object {
         private const val MAX_PIXELS = 34_000_000.0 // An 8192x4096 sphere, about 135 MB while it is drawn.
         private const val PREVIEW_SIZE = 2000
+        private const val SHARED_FOCAL = 700.0 // Enough detail for alignment, at a few megabytes for a sphere.
 
         fun chooseArea(panorama: Panorama): PanoramaArea {
             val natural = panorama.area(panorama.naturalWidth)
