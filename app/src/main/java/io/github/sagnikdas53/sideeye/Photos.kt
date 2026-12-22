@@ -10,9 +10,11 @@ import android.graphics.Rect
 import android.graphics.YuvImage
 import android.media.ExifInterface
 import android.media.Image
+import android.net.Uri
 import android.provider.MediaStore
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
 
 /** One picture copied out of the camera's buffers, in NV21 layout. */
@@ -45,18 +47,56 @@ object Nv21 {
         return out
     }
 
-    private fun copyPlane(plane: Plane, width: Int, height: Int, out: ByteArray, start: Int, step: Int) {
+    /** A small colour copy that takes every [step]th pixel. Rough, but quick enough for a live preview. */
+    fun thumbnail(width: Int, height: Int, step: Int, y: Plane, u: Plane, v: Plane): IntArray {
+        val w = width / step
+        val h = height / step
+        val out = IntArray(w * h)
+        val light = ByteArray((width - 1) * y.pixelStride + 1)
+        val blue = ByteArray((width / 2 - 1) * u.pixelStride + 1)
+        val red = ByteArray((width / 2 - 1) * v.pixelStride + 1)
+        for (row in 0 until h) {
+            readRow(y, row * step, light)
+            readRow(u, row * step / 2, blue)
+            readRow(v, row * step / 2, red)
+            for (column in 0 until w) {
+                val x = column * step
+                val l = light[x * y.pixelStride].toInt() and 255
+                val cb = (blue[x / 2 * u.pixelStride].toInt() and 255) - 128
+                val cr = (red[x / 2 * v.pixelStride].toInt() and 255) - 128
+                val r = (l + (1436 * cr shr 10)).coerceIn(0, 255)
+                val g = (l - (352 * cb + 731 * cr shr 10)).coerceIn(0, 255)
+                val b = (l + (1815 * cb shr 10)).coerceIn(0, 255)
+                out[row * w + column] = 255 shl 24 or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return out
+    }
+
+    private fun readRow(plane: Plane, line: Int, row: ByteArray) {
         val source = plane.buffer.duplicate()
-        val base = source.position()
+        source.position(source.position() + line * plane.rowStride)
+        source.get(row)
+    }
+
+    private fun copyPlane(plane: Plane, width: Int, height: Int, out: ByteArray, start: Int, step: Int) {
         val row = ByteArray((width - 1) * plane.pixelStride + 1) // The last row may stop right after its last pixel.
         var target = start
         for (line in 0 until height) {
-            source.position(base + line * plane.rowStride)
-            source.get(row)
+            readRow(plane, line, row)
             for (x in 0 until width) {
                 out[target] = row[x * plane.pixelStride]
                 target += step
             }
+        }
+    }
+}
+
+fun Shot.writeJpeg(file: File, quality: Int) {
+    file.outputStream().use {
+        val whole = Rect(0, 0, size.width, size.height)
+        if (!YuvImage(nv21, ImageFormat.NV21, size.width, size.height, null).compressToJpeg(whole, quality, it)) {
+            throw IOException("Could not save a picture")
         }
     }
 }
@@ -67,22 +107,20 @@ class PhotoStore(private val context: Context) {
     fun save(shot: Shot, name: String, rotation: Int): Bitmap {
         val file = File(context.cacheDir, name)
         try {
-            file.outputStream().use {
-                YuvImage(shot.nv21, ImageFormat.NV21, shot.size.width, shot.size.height, null)
-                    .compressToJpeg(Rect(0, 0, shot.size.width, shot.size.height), JPEG_QUALITY, it)
-            }
+            shot.writeJpeg(file, JPEG_QUALITY)
             ExifInterface(file.path).apply {
                 setAttribute(ExifInterface.TAG_ORIENTATION, exifOrientation(rotation).toString())
                 saveAttributes()
             }
-            publish(file, name)
+            publish(name) { out -> file.inputStream().use { it.copyTo(out) } }
             return preview(file, shot.size, rotation)
         } finally {
             file.delete()
         }
     }
 
-    private fun publish(file: File, name: String) {
+    /** Adds a JPEG to the gallery and returns where it is. */
+    fun publish(name: String, write: (OutputStream) -> Unit): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
@@ -94,8 +132,9 @@ class PhotoStore(private val context: Context) {
             ?: throw IOException("The gallery refused the photo")
         try {
             val output = resolver.openOutputStream(uri) ?: throw IOException("The gallery refused the photo")
-            output.use { out -> file.inputStream().use { it.copyTo(out) } }
+            output.use(write)
             resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            return uri
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e

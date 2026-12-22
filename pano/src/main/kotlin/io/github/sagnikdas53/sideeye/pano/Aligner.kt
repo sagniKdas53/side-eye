@@ -18,7 +18,7 @@ internal class SmallShot(val lens: String, val grey: GreyImage, val camera: Came
 
     companion object {
         const val COARSE = 4
-        const val FOCAL = 450.0
+        const val FOCAL = 320.0
         private const val CELL = 32
         private const val MARGIN = 4
         private const val MIN_CORNER = 12f
@@ -77,7 +77,13 @@ internal class Alignment(
  * Corrects the phone's motion sensor readings, which can be a few degrees off, by lining up the
  * detail that neighbouring shots share. Also corrects each lens's focal length.
  */
-internal class Aligner(private val shots: List<SmallShot>, private val sensed: List<Rotation>) {
+internal class Aligner(
+    private val shots: List<SmallShot>,
+    private val sensed: List<Rotation>,
+    /** Leaders are lined up with each other. Any other shot is lined up with the leaders of its own spot. */
+    private val leaders: List<Boolean>,
+    private val spots: List<Int>,
+) {
     private val lenses = shots.map { it.lens }.distinct()
 
     private class Round(val coarse: Boolean, val radius: Int, val toleranceDegrees: Double)
@@ -130,7 +136,9 @@ internal class Aligner(private val shots: List<SmallShot>, private val sensed: L
         // The narrower shot goes first, because more of it is inside the other one.
         return shots.indices.flatMap { a -> (a + 1 until shots.size).map { b ->
             if (shots[a].camera.width <= shots[b].camera.width) a to b else b to a
-        } }.filter { (a, b) -> shared(a, b) >= MIN_SHARED }
+        } }.filter { (a, b) ->
+            (leaders[a] && leaders[b] || (leaders[a] || leaders[b]) && spots[a] == spots[b]) && shared(a, b) >= MIN_SHARED
+        }
     }
 
     private fun matchPair(
@@ -316,7 +324,7 @@ internal class Aligner(private val shots: List<SmallShot>, private val sensed: L
     private companion object {
         val ONE = doubleArrayOf(1.0)
         val ROUNDS = listOf(
-            Round(coarse = true, radius = 10, toleranceDegrees = 1.2),
+            Round(coarse = true, radius = 7, toleranceDegrees = 1.2),
             Round(coarse = false, radius = 5, toleranceDegrees = 0.4),
             Round(coarse = false, radius = 3, toleranceDegrees = 0.2),
         )

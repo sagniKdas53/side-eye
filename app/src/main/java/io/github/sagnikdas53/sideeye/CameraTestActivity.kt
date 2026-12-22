@@ -13,7 +13,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import kotlin.concurrent.thread
 
-class MainActivity : Activity() {
+class CameraTestActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var runButton: Button
     private lateinit var shareButton: Button
@@ -26,7 +26,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
+        setContentView(R.layout.activity_camera_test)
         status = findViewById(R.id.status)
         runButton = findViewById(R.id.run)
         shareButton = findViewById(R.id.share)
@@ -88,7 +88,7 @@ class MainActivity : Activity() {
             } catch (e: InterruptedException) {
                 // onStop() has already told the user.
             } catch (e: Exception) {
-                show { finishTest("The test failed: ${DualCapture.describe(e)}") }
+                show { finishTest("The test failed: ${describe(e)}") }
             }
         }
     }

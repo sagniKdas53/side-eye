@@ -1,0 +1,63 @@
+package io.github.sagnikdas53.sideeye.pano
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GuideTest {
+    private fun same(a: Vec3, b: Vec3) = assertEquals(0.0, (a - b).length, 1e-9)
+
+    @Test fun picturesFromAnUprightPhoneAreTheRightWayUp() {
+        // The usual rear camera is mounted sideways: the picture's left edge is at the top of the phone.
+        val axes = PhoneAxes.rearCamera(90)
+        same(Vec3(0.0, 1.0, 0.0), axes * Vec3(-1.0, 0.0, 0.0))
+        same(Vec3(1.0, 0.0, 0.0), axes * Vec3(0.0, -1.0, 0.0))
+        same(Vec3(0.0, 0.0, -1.0), axes * Vec3(0.0, 0.0, 1.0))
+        same(Vec3(0.0, 1.0, 0.0), PhoneAxes.rearCamera(0) * Vec3(0.0, -1.0, 0.0))
+    }
+
+    @Test fun startingDirectionBecomesZero() {
+        assertEquals(0.0, (PhoneAxes.levelTurn(1.2) * Vec3.of(1.2, 0.3)).yaw, 1e-9)
+        assertEquals(0.5, (PhoneAxes.levelTurn(1.2) * Vec3.of(1.7, 0.3)).yaw, 1e-9)
+    }
+
+    @Test fun historyFillsInBetweenReadings() {
+        val history = PoseHistory()
+        for (i in 0..20) history.add(i * 20_000_000L, Rotation.around(Vec3(0.0, 0.0, i * 0.01)))
+        assertEquals(0.095, history.at(190_000_000L)!!.toVector().z, 1e-9)
+        assertEquals(degrees(0.5), history.speedAt(300_000_000L), 1e-6)
+        assertNull(history.at(900_000_000L))
+    }
+
+    @Test fun shootsOnlyWhenSteadyAndOnTarget() {
+        val guide = CaptureGuide(listOf(Target(0.0, 0.0), Target(1.0, 0.0)), shotsPerSpot = 1, pauseNs = 0)
+        assertNull("Still moving", guide.spotToShoot(0, Vec3.of(0.0, 0.0), 20.0))
+        assertNull("Not there yet", guide.spotToShoot(0, Vec3.of(0.3, 0.0), 0.0))
+        assertEquals(0, guide.spotToShoot(0, Vec3.of(0.02, 0.02), 1.0))
+        guide.took(0, 0)
+        assertNull("Already have this one", guide.spotToShoot(1, Vec3.of(0.0, 0.0), 0.0))
+        assertEquals(1, guide.nearest(Vec3.of(0.0, 0.0)))
+        guide.took(1, 1)
+        assertTrue(guide.finished)
+        assertNull(guide.nearest(Vec3.of(0.0, 0.0)))
+    }
+
+    @Test fun waitsForPeopleToMoveBetweenShotsOfOneSpot() {
+        val guide = CaptureGuide(listOf(Target(0.0, 0.0)), shotsPerSpot = 2, pauseNs = 1000)
+        val ahead = Vec3.of(0.0, 0.0)
+        guide.took(0, 5000)
+        assertNull(guide.spotToShoot(5500, ahead, 0.0))
+        assertEquals(0, guide.spotToShoot(6000, ahead, 0.0))
+    }
+
+    @Test fun tagsAJpegWithoutChangingThePicture() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3)
+        val tagged = PhotoSphere.tag(jpeg, PanoramaArea(4096, 4000, 512, 1000, 800))
+        val length = (tagged[4].toInt() and 255 shl 8) or (tagged[5].toInt() and 255)
+        assertEquals(listOf<Byte>(1, 2, 3), tagged.drop(4 + length))
+        val text = String(tagged, Charsets.ISO_8859_1)
+        assertTrue(text.contains("CroppedAreaLeftPixels=\"1548\""))
+        assertTrue(text.contains("FullPanoHeightPixels=\"2048\""))
+    }
+}

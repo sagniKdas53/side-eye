@@ -18,7 +18,7 @@ class StitcherTest {
     /** Takes a picture of the made-up world, with the errors a phone would add. */
     private fun shoot(
         lens: String, camera: Camera, truth: Rotation, sensorErrorDegrees: Double, trueFocal: Double,
-        moment: Int, person: Vec3? = null,
+        moment: Int, spot: Int = moment, person: Vec3? = null,
     ): Truth {
         fun error() = radians(random.nextGaussian() * sensorErrorDegrees)
         val sensed = Rotation.around(Vec3(error(), error(), error())) * truth
@@ -26,7 +26,7 @@ class StitcherTest {
             camera.copy(focal = camera.focal * trueFocal), truth,
             gain = 0.85 + 0.3 * random.nextDouble(), vignette = 0.15, person = person,
         )
-        return Truth(Shot(lens, camera, sensed, moment) { image }, truth)
+        return Truth(Shot(lens, camera, sensed, moment, spot) { image }, truth)
     }
 
     /** The largest wrong turn between any two shots. A turn of the whole panorama does not count. */
@@ -76,7 +76,7 @@ class StitcherTest {
     private fun crowdedView(rounds: Int): Panorama {
         val shots = (0 until rounds).flatMap { round ->
             listOf(-0.7, 0.0, 0.7).mapIndexed { i, yaw ->
-                shoot("wide", wide, Rotation.looking(yaw + 0.05 * round, 0.0), 0.5, 1.0, round * 3 + i, Vec3.of(-0.35 + 0.35 * round, -0.1))
+                shoot("wide", wide, Rotation.looking(yaw + 0.05 * round, 0.0), 0.5, 1.0, round * 3 + i, i, Vec3.of(-0.35 + 0.35 * round, -0.1))
             }
         }
         return Stitcher.align(shots.map { it.shot })
@@ -105,7 +105,7 @@ class StitcherTest {
     @Test fun keepsSensorDirectionsWhenThereIsNothingToMatch() {
         val blank = RgbImage(wide.width, wide.height).apply { pixels.fill(0xff8090a0.toInt()) }
         val poses = listOf(Rotation.looking(0.0, 0.0), Rotation.looking(0.6, 0.0))
-        val panorama = Stitcher.align(poses.mapIndexed { i, pose -> Shot("wide", wide, pose, i) { blank } })
+        val panorama = Stitcher.align(poses.mapIndexed { i, pose -> Shot("wide", wide, pose, i, i) { blank } })
         assertEquals(0, panorama.matchCount)
         for (i in poses.indices) {
             assertEquals(0.0, (panorama.rotations[i] * poses[i].inverse()).toVector().length, 1e-9)
@@ -115,7 +115,7 @@ class StitcherTest {
     @Test fun keepsAViewAcrossTheBackInOnePiece() {
         val blank = RgbImage(wide.width, wide.height).apply { pixels.fill(0xff8090a0.toInt()) }
         val poses = listOf(Rotation.looking(PI - 0.3, 0.0), Rotation.looking(-PI + 0.3, 0.0))
-        val panorama = Stitcher.align(poses.mapIndexed { i, pose -> Shot("wide", wide, pose, i) { blank } })
+        val panorama = Stitcher.align(poses.mapIndexed { i, pose -> Shot("wide", wide, pose, i, i) { blank } })
         val area = panorama.area(1024)
         val expected = (0.6 + wide.fieldOfViewX) / (2 * PI) * 1024
         assertTrue("Width is ${area.width}, expected about $expected", abs(area.width - expected) < 8)

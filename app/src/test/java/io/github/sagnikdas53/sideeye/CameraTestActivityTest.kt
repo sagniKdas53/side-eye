@@ -20,11 +20,11 @@ import org.robolectric.shadows.ShadowCameraCharacteristics
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-class MainActivityTest {
+class CameraTestActivityTest {
     private val app: Application = RuntimeEnvironment.getApplication()
 
     @Test fun asksForTheCameraFirst() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = Robolectric.buildActivity(CameraTestActivity::class.java).setup().get()
         activity.findViewById<Button>(R.id.run).performClick()
         val asked = shadowOf(activity).lastRequestedPermission
         assertEquals(listOf(Manifest.permission.CAMERA), asked.requestedPermissions.toList())
@@ -35,7 +35,7 @@ class MainActivityTest {
         val manager = app.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         shadowOf(manager).addCamera("0", ShadowCameraCharacteristics.newCameraCharacteristics())
 
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = Robolectric.buildActivity(CameraTestActivity::class.java).setup().get()
         val run = activity.findViewById<Button>(R.id.run)
         run.performClick()
         val deadline = System.currentTimeMillis() + 10_000

@@ -25,6 +25,8 @@ class Shot(
     val rotation: Rotation,
     /** Shots taken at the same time share a number. It tells apart people who moved from two lenses agreeing. */
     val moment: Int,
+    /** Shots taken while pointing at the same target share a number. */
+    val spot: Int,
     val load: () -> RgbImage,
 )
 
@@ -74,6 +76,9 @@ class Panorama internal constructor(
      */
     val unsettled: List<Target> get() = movement.unsettled
 
+    /** How many shots were lined up with a neighbour. */
+    val matchedShots: Int get() = matched.size
+
     /** The widest size at which the sharpest lens still adds detail. */
     val naturalWidth: Int get() = (2 * PI * cameras.maxOf { it.focal }).roundToInt() / 16 * 16
 
@@ -118,7 +123,7 @@ class Panorama internal constructor(
      * Draws the panorama. Fine detail comes from the one best shot for each pixel, so moving things
      * do not leave ghosts. Broad colour is averaged over all shots, so no edges show between them.
      */
-    fun render(area: PanoramaArea, sink: PanoramaSink) {
+    fun render(area: PanoramaArea, onProgress: (Float) -> Unit = {}, sink: PanoramaSink) {
         val lowWidth = area.width / LOW_STEP + 2
         val lowHeight = area.height / LOW_STEP + 2
         val average = Array(3) { FloatArray(lowWidth * lowHeight) }
@@ -145,12 +150,13 @@ class Panorama internal constructor(
         }
 
         val owners = (owner.asSequence() + sliverOwners(area, owner, lowWidth)).filter { it >= 0 }.toSet().toIntArray()
-        for (i in owners) {
+        for ((done, i) in owners.withIndex()) {
             val image = shots[i].load()
             check(image.width == shots[i].camera.width && image.height == shots[i].camera.height) {
                 "Shot $i changed size since it was aligned"
             }
             parallel(area.height) { y -> renderRow(i, image, area, y, owners, owner, average, lowWidth, sink) }
+            onProgress((done + 1f) / owners.size)
         }
     }
 
@@ -300,19 +306,19 @@ class Panorama internal constructor(
         const val LOOK = 720
         const val LOW_STEP = 8
         const val LOW_REACH = 0.1
-        const val SHARPER = 0.8
+        const val SHARPER = 0.95
         val NONE = IntArray(0)
     }
 }
 
 /** Works out how the shots fit together. */
 object Stitcher {
-    private const val LOW_FOCAL = 160.0
-    private const val LOW_BLUR = 2.5
-    private const val SHARP_BLUR = 1.0
+    private const val LOW_FOCAL = 120.0
+    private const val LOW_BLUR = 2.0
+    private const val SHARP_BLUR = 0.8
     private const val GAIN_SIGMA = 0.3
 
-    fun align(shots: List<Shot>): Panorama {
+    fun align(shots: List<Shot>, onProgress: (Float) -> Unit = {}): Panorama {
         require(shots.isNotEmpty()) { "A panorama needs at least one shot" }
         val small = ArrayList<SmallShot>(shots.size)
         val low = ArrayList<Planes>(shots.size)
@@ -326,14 +332,21 @@ object Stitcher {
             val soft = shrink(image, shot.camera, LOW_FOCAL)
             low += soft.blurred(LOW_BLUR)
             sharp += soft.blurred(SHARP_BLUR)
+            onProgress((i + 1f) / shots.size)
         }
-        val alignment = Aligner(small, shots.map { it.rotation }).align()
+        val alignment = Aligner(small, shots.map { it.rotation }, leaders(shots), shots.map { it.spot }).align()
         val cameras = shots.map { it.camera.copy(focal = it.camera.focal * alignment.focalScales.getValue(it.lens)) }
         val light = evenLight(shots.map { it.lens }, low, cameras, alignment.rotations)
         return Panorama(
             shots, low, sharp, alignment.rotations, cameras, light.gains, light.falloffs,
             alignment.matches.flatMap { listOf(it.a, it.b) }.toSet(), alignment.matches.size, alignment.errorDegrees,
         )
+    }
+
+    /** The first moment of every spot. Later moments only need lining up with their own first one. */
+    private fun leaders(shots: List<Shot>): List<Boolean> {
+        val first = shots.groupBy { it.spot }.mapValues { (_, same) -> same.minOf { it.moment } }
+        return shots.map { it.moment == first[it.spot] }
     }
 
     private fun smallCamera(camera: Camera, focal: Double): Camera {

@@ -2,10 +2,22 @@
 
 An Android camera app that aims to take a 0.6x and a 1x picture at once and turn them into panoramas.
 
-The first version is a test app. Android phones differ in whether they let an app use two rear cameras
-together, so it tries each way on the phone in hand and reports what worked:
+## Taking a panorama
 
-1. **Combined camera:** both lenses through the one camera that groups them. The two frames come from a single session.
+Tap **Start panorama** and turn until the orange dot is in the ring. The app takes a picture with both cameras
+when you hold still, then shows the next dot. Nineteen dots cover the whole sphere on a POCO F5, and you can
+finish at any point. The app joins the shots on the phone and saves the result to `Pictures/SideEye`, marked as
+a panorama so gallery apps can let you look around in it.
+
+If people are walking around, tick the box before you start. The app then takes three shots at each dot.
+
+## Camera test
+
+Android phones differ in whether they let an app use two rear cameras together, so **Camera test** tries each
+way on the phone in hand and reports what worked:
+
+1. **Combined camera:** both lenses through the one camera that groups them. On the POCO F5 this crops the 0.6x
+   picture to the 1x view, so panoramas use the next way.
 2. **Two cameras:** both cameras open at once.
 3. **Zoom switch:** one camera that changes lens when zoomed out, so the pictures are taken one after the other.
 4. **Reopen:** one camera, then the other. This is the slowest fallback.
@@ -16,7 +28,7 @@ The report shows the time between the two pictures for each way that worked. The
 ## Stitching
 
 The `pano` module turns shots from both lenses into one picture that can grow wide and tall, up to a full
-sphere. The app does not use it yet. It is plain Kotlin, so it is tested without a phone.
+sphere. It is plain Kotlin, so it is tested without a phone.
 
 - **Direction:** the motion sensor gives a rough direction for each shot, and matching detail corrects it.
 - **Lenses:** the 0.6x shots give reach. The 1x shots replace them wherever they add detail.

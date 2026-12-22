@@ -33,6 +33,11 @@ data class Lens(
     /** Focal length on a 35 mm frame, which makes lenses on different sensors comparable. */
     val equivalentMm: Float get() = focalMm * 43.27f / hypot(sensorWidthMm, sensorHeightMm)
     val sensorArea: Float get() = sensorWidthMm * sensorHeightMm
+
+    /** Focal length in pixels at a given photo size. A size of another shape is cropped from the sensor's centre. */
+    fun focalPixels(size: PhotoSize): Double =
+        focalMm.toDouble() * maxOf(size.width / sensorWidthMm, size.height / sensorHeightMm)
+
     val largest: PhotoSize? get() = yuvSizes.maxByOrNull { it.pixels }
 }
 
