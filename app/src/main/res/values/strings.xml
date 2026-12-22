@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Side Eye</string>
+    <string name="intro">This checks whether your phone lets an app use the 0.6x and 1x cameras at the same time. Point the phone at a scene with plenty of detail, tap the button, and hold still until it finishes.</string>
+    <string name="run">Test both cameras</string>
+    <string name="running">Testing…</string>
+    <string name="share">Share report</string>
+    <string name="permission_needed">Side Eye needs camera access to run the test. If Android no longer asks, turn it on in Settings, Apps, Side Eye, Permissions.</string>
+    <string name="interrupted">The test stopped because you left the app. Tap the button to run it again.</string>
+    <string name="wide_photo">0.6x photo</string>
+    <string name="main_photo">1x photo</string>
+</resources>
