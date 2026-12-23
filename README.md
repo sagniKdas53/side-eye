@@ -37,6 +37,9 @@ sphere. It is plain Kotlin, so it is tested without a phone.
 - **Noise:** every shot is merged from a quick burst: 3 to 7 pictures from the 0.6x lens, depending on how dark it
   is. Anything that moves during the burst comes from its first picture alone.
 - **Distortion:** the overlaps show how much each lens still bends straight lines, and drawing undoes it.
+- **Near things:** a phone held in the hands swings around you, so near things shift against far ones. The app works
+  out roughly how near each matched point is, and gently bends the shots so that these points meet.
+- **Cuts:** the line where one shot takes over from the next runs where both look the same, not through a railing.
 - **Lenses:** the 0.6x shots give reach. The 1x shots replace them wherever they add detail.
 - **People:** where most shots agree on what is in a direction, the ones that show someone passing are not
   used. This needs three or more shots of the same spot from different moments. Where the shots cannot settle

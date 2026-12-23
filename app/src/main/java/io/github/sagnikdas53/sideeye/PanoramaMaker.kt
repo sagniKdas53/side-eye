@@ -106,7 +106,7 @@ class PanoramaMaker(private val store: PhotoStore) {
     }
 
     private fun details(shots: List<SavedShot>, panorama: Panorama, area: PanoramaArea, alignMs: Long, drawMs: Long) = buildString {
-        appendLine("Side Eye panorama report")
+        appendLine("Side Eye ${store.appVersion} panorama report")
         appendLine("${area.width}x${area.height}, from a ${area.fullWidth}x${area.fullHeight} sphere")
         for ((lens, same) in shots.withIndex().groupBy { it.value.lens }) {
             val expected = same.first().value.camera

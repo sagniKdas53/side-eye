@@ -52,21 +52,49 @@ class Panorama internal constructor(
     sharp: List<Planes>,
     val rotations: List<Rotation>,
     val cameras: List<Camera>,
+    private val warp: Warp,
     /** For each shot, how much to brighten red, green and blue. */
     private val gains: List<FloatArray>,
     /** For each shot, how fast red, green and blue get darker towards the corners of its lens. */
     private val falloffs: List<FloatArray>,
+    /** The shots in grey, sharper than [low], for placing cuts. */
+    grey: List<GreyImage>,
     /** Shots that were lined up with a neighbour. The others rely on the motion sensor alone. */
     private val matched: Set<Int>,
     val matchCount: Int,
     /** The typical distance between the two sightings of one point, after alignment. */
     val errorDegrees: Double,
 ) {
+    private val longest = cameras.maxOf { it.focal * SHARPER }
+    private val inverses = rotations.map { it.inverse() }
+
     private val movement = Movement.find(
         shots.map { it.moment },
         // A shot that could not be lined up shows everything slightly off, which is not movement.
         edge = { i, d -> if (i in matched) edgeDistance(i, d) else -1.0 },
         colour = { i, d -> FloatArray(3) { smallColour(sharp, i, it, d) } },
+    )
+
+    private val seams = Seams.find(
+        shots.size,
+        price = { i, d ->
+            val edge = edgeDistance(i, d)
+            if (edge <= 0) -1.0 else (1 - edge) * EDGE_PRICE + (if (edge < NEAR_EDGE) BORDER_PRICE else 0.0) + (if (cameras[i].focal > longest) 0.0 else SOFT_PRICE) +
+                (if (i in matched) 0.0 else UNMATCHED_PRICE) + (if (movement.covers(i, d)) MOVED_PRICE else 0.0)
+        },
+        looks = { i, d, out, at ->
+            val v = look(i, d)
+            for (c in 0..2) out[at + c] = smallColour(sharp, i, c, d).roundToInt().coerceIn(0, 255).toByte()
+            // Four points around the middle, so that thin lines between grid points still count.
+            val light = gains[i][1] * exp(falloffs[i][1] * cornerLoss(v)).toFloat()
+            val focal = cameras[i].reach(v) * grey[i].width / cameras[i].width
+            val x = v.x / v.z * focal + (grey[i].width - 1) / 2.0
+            val y = v.y / v.z * focal + (grey[i].height - 1) / 2.0
+            for (k in 0..3) {
+                val value = light * grey[i].sample(x + (k % 2 - 0.5) * GREY_STEP, y + (k / 2 - 0.5) * GREY_STEP)
+                out[at + 3 + k] = value.roundToInt().coerceIn(0, 255).toByte()
+            }
+        },
     )
 
     /**
@@ -119,8 +147,8 @@ class Panorama internal constructor(
     }
 
     /**
-     * Draws the panorama. Fine detail comes from the one best shot for each pixel, so moving things
-     * do not leave ghosts. Broad colour is averaged over all shots, so no edges show between them.
+     * Draws the panorama. Fine detail comes from the one shot chosen for each pixel, so moving things
+     * do not leave ghosts. Broad colour fades from one shot to the next, so no edges show between them.
      */
     fun render(area: PanoramaArea, onProgress: (Float) -> Unit = {}, sink: PanoramaSink) {
         val lowWidth = area.width / LOW_STEP + 2
@@ -129,17 +157,26 @@ class Panorama internal constructor(
         val owner = IntArray(lowWidth * lowHeight)
         parallel(lowHeight) { ly ->
             val sum = FloatArray(3)
+            val near = DoubleArray(shots.size)
             for (lx in 0 until lowWidth) {
                 val d = area.direction(lx * LOW_STEP.toDouble(), ly * LOW_STEP.toDouble())
                 val at = ly * lowWidth + lx
                 var total = 0f
                 sum.fill(0f)
+                near.fill(0.0)
+                // Broad colour fades from one shot to the next across a cut, over a few degrees.
+                val side = (if (abs(d.z) < 0.9) d cross Vec3(0.0, 0.0, 1.0) else d cross Vec3(1.0, 0.0, 0.0)).unit()
+                val up = side cross d
+                for (y in -FADE..FADE) for (x in -FADE..FADE) {
+                    val weight = exp(-(x * x + y * y) / (FADE * FADE * 0.6))
+                    seams.around((d + side * (x * FADE_STEP) + up * (y * FADE_STEP)).unit()) { i, share -> if (i >= 0) near[i] += share * weight }
+                }
                 for (i in shots.indices) {
+                    if (near[i] == 0.0) continue
                     val edge = edgeDistance(i, d)
                     if (edge <= -LOW_REACH) continue
                     // Shots reach a little past their edge here, because full-size pixels look between these points.
-                    val weight = (if (edge > 0) (edge * edge).toFloat() + 1e-4f else 1e-6f) *
-                        (if (movement.covers(i, d)) 1e-4f else 1f)
+                    val weight = near[i].toFloat() * (if (edge > 0) 1f else 1e-3f)
                     for (c in 0..2) sum[c] += weight * smallColour(low, i, c, d)
                     total += weight
                 }
@@ -167,7 +204,7 @@ class Panorama internal constructor(
         val pitch = PI / 2 - (area.top + y + 0.5) / area.fullHeight * PI
         val cosPitch = cos(pitch)
         val sinPitch = sin(pitch)
-        val inverse = rotations[i].inverse()
+        val inverse = inverses[i]
         val camera = cameras[i]
         val ly = y / LOW_STEP
         val fy = (y % LOW_STEP) / LOW_STEP.toFloat()
@@ -186,7 +223,7 @@ class Panorama internal constructor(
                     sink.write(end - length, y, run, length)
                     length = 0
                 }
-                val v = inverse * d
+                val v = warp.bend(i, inverse * d)
                 val reach = camera.reach(v)
                 val px = v.x / v.z * reach + camera.centreX
                 val py = v.y / v.z * reach + camera.centreY
@@ -231,8 +268,11 @@ class Panorama internal constructor(
         return out
     }
 
+    /** Turns a panorama direction into a direction from the camera of shot [i]. */
+    private fun look(i: Int, d: Vec3) = warp.bend(i, inverses[i] * d)
+
     private fun smallColour(from: List<Planes>, i: Int, channel: Int, d: Vec3): Float {
-        val v = rotations[i].inverse() * d
+        val v = look(i, d)
         val small = from[i]
         val focal = cameras[i].reach(v) * small.width / cameras[i].width
         val light = gains[i][channel] * exp(falloffs[i][channel] * cornerLoss(v)).toFloat()
@@ -243,26 +283,25 @@ class Panorama internal constructor(
 
     /** How far inside the shot a direction is: 1 in the centre, 0 on the edge, negative outside. */
     private fun edgeDistance(i: Int, d: Vec3): Double {
-        val v = rotations[i].inverse() * d
+        val v = look(i, d)
         if (v.z < 0.05) return -1.0
         val camera = cameras[i]
         val reach = camera.reach(v)
         return 1 - maxOf(abs(v.x / v.z * reach) / (camera.width / 2.0), abs(v.y / v.z * reach) / (camera.height / 2.0))
     }
 
+    /** The shot to draw in direction [d]: the one chosen nearby, or any other that reaches if that one does not. */
     private fun bestShot(d: Vec3, candidates: IntArray? = null): Int {
         var best = -1
         var bestScore = Double.NEGATIVE_INFINITY
-        val longest = cameras.maxOf { it.focal * SHARPER }
+        val shares = DoubleArray(shots.size)
+        seams.around(d) { i, share -> if (i >= 0) shares[i] += share }
         for (n in 0 until (candidates?.size ?: shots.size)) {
             val i = candidates?.get(n) ?: n
             if (i < 0) continue
             val edge = edgeDistance(i, d)
             if (edge <= 0) continue
-            // The 1x lens has more detail, so it wins wherever it reaches.
-            // A shot that could not be lined up is used only where no other shot reaches.
-            val score = edge + (if (cameras[i].focal > longest && edge > 0.02) 1 else 0) + (if (i in matched) 2 else 0) -
-                (if (movement.covers(i, d)) 4 else 0)
+            val score = if (shares[i] > 0) 10 + shares[i] else edge + (if (i in matched) 2 else 0) - (if (movement.covers(i, d)) 4 else 0)
             if (score > bestScore) {
                 bestScore = score
                 best = i
@@ -309,6 +348,17 @@ class Panorama internal constructor(
         const val LOW_STEP = 8
         const val LOW_REACH = 0.1
         const val SHARPER = 0.95
+        const val FADE = 3 // Steps to each side.
+        const val FADE_STEP = 0.02 // About 1.1 degrees.
+        const val GREY_STEP = 2.0 // Pixels, half the distance between grid points of the seams.
+
+        // What each grid point costs, compared with 1 for a step of a cut through things that do not fit together.
+        const val EDGE_PRICE = 0.02
+        const val NEAR_EDGE = 0.08 // Broad colour needs some room past a cut to fade.
+        const val BORDER_PRICE = 0.15
+        const val SOFT_PRICE = 0.05
+        const val UNMATCHED_PRICE = 0.3
+        const val MOVED_PRICE = 1.0
     }
 }
 
@@ -335,14 +385,18 @@ object Stitcher {
             sharp += soft.blurred(SHARP_BLUR)
             onProgress((i + 1f) / shots.size)
         }
-        val alignment = Aligner(small, shots.map { it.rotation }, leaders(shots), shots.map { it.spot }).align()
+        val alignment = Aligner(small, shots.map { it.rotation }, leaders(shots), shots.map { it.spot }, shots.map { it.moment }).align()
         val cameras = shots.map {
             it.camera.copy(focal = it.camera.focal * alignment.focalScales.getValue(it.lens), bend = alignment.bends.getValue(it.lens))
         }
+        // A shot from the other lens at the same moment is placed by its partner, because the lenses do not move.
+        val matched = alignment.sightings.flatMap { listOf(shots[it.a].moment, shots[it.b].moment) }.toSet()
+        val placed = shots.indices.filter { shots[it].moment in matched }.toSet()
         val light = evenLight(shots.map { it.lens }, low, cameras, alignment.rotations)
+        val warp = Warp.find(alignment.sightings, cameras, alignment.rotations)
         return Panorama(
-            shots, low, sharp, alignment.rotations, cameras, light.gains, light.falloffs,
-            alignment.matches.flatMap { listOf(it.a, it.b) }.toSet(), alignment.matches.size, alignment.errorDegrees,
+            shots, low, sharp, alignment.rotations, cameras, warp, light.gains, light.falloffs,
+            small.map { it.grey }, placed, alignment.sightings.size, alignment.errorDegrees,
         )
     }
 

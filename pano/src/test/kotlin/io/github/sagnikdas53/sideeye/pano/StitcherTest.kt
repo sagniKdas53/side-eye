@@ -18,13 +18,13 @@ class StitcherTest {
     /** Takes a picture of the made-up world, with the errors a phone would add. */
     private fun shoot(
         lens: String, camera: Camera, truth: Rotation, sensorErrorDegrees: Double, trueFocal: Double,
-        moment: Int, spot: Int = moment, bend: Double = 0.0, person: Vec3? = null,
+        moment: Int, spot: Int = moment, bend: Double = 0.0, person: Vec3? = null, room: Vec3? = null,
     ): Truth {
         fun error() = radians(random.nextGaussian() * sensorErrorDegrees)
         val sensed = Rotation.around(Vec3(error(), error(), error())) * truth
         val image = Scene.photograph(
             camera.copy(focal = camera.focal * trueFocal, bend = bend), truth,
-            gain = 0.85 + 0.3 * random.nextDouble(), vignette = 0.15, person = person,
+            gain = 0.85 + 0.3 * random.nextDouble(), vignette = 0.15, person = person, room = room,
         )
         return Truth(Shot(lens, camera, sensed, moment, spot) { image }, truth)
     }
@@ -39,6 +39,40 @@ class StitcherTest {
         val image = RgbImage(area.width, area.height)
         panorama.render(area) { x, y, pixels, count -> pixels.copyInto(image.pixels, y * area.width + x, 0, count) }
         return image
+    }
+
+    /** The typical difference in brightness between the panorama and the made-up world. */
+    private fun colourError(image: RgbImage, area: PanoramaArea, panorama: Panorama, shots: List<Truth>): Double {
+        // Compare with the truth, after allowing for one overall turn and one overall brightness.
+        val turn = shots[0].rotation * panorama.rotations[0].inverse()
+        var sumXY = 0.0
+        var sumXX = 0.0
+        val pairs = image.pixels.indices.map { i ->
+            val truth = Scene.colour(turn * area.direction((i % 1024).toDouble(), (i / 1024).toDouble()))[1]
+            val drawn = (image.pixels[i] shr 8 and 255).toDouble()
+            sumXY += truth * drawn
+            sumXX += drawn * drawn
+            truth to drawn
+        }
+        return sqrt(pairs.map { (t, d) -> (t - d * sumXY / sumXX).let { it * it } }.average())
+    }
+
+    /** A phone held in the hands swings around the person, so near walls look different from every side. */
+    @Test fun joinsANearRoomWhenThePhoneSwingsAround() {
+        val room = Vec3(4.0, 10.0, 3.5)
+        val shots = ShotPlan.sphere(wide.fieldOfViewX, wide.fieldOfViewY).flatMapIndexed { moment, target ->
+            val pose = Rotation.looking(target.yaw, target.pitch)
+            listOf(
+                shoot("wide", wide, pose, 0.7, 1.077, moment, room = room),
+                shoot("main", main, pose, 0.7, 1.08, moment, room = room),
+            )
+        }
+        val panorama = Stitcher.align(shots.map { it.shot })
+        val area = panorama.area(1024)
+        val error = colourError(draw(panorama, area), area, panorama, shots)
+        // Turning the shots without allowing for the swing leaves more than 100 such places.
+        assertTrue("Shots disagree in ${panorama.unsettled.size} places", panorama.unsettled.size < 20)
+        assertTrue("Typical colour error is $error of 255", error < 10)
     }
 
     @Test fun rebuildsAFullSphereFromBothLenses() {
@@ -59,18 +93,7 @@ class StitcherTest {
         val holes = image.pixels.indices.filter { image.pixels[it] == 0 }
         assertTrue("The sphere has ${holes.size} holes, such as ${holes.take(5).map { it % 1024 to it / 1024 }}", holes.isEmpty())
 
-        // Compare with the truth, after allowing for one overall turn and one overall brightness.
-        val turn = shots[0].rotation * panorama.rotations[0].inverse()
-        var sumXY = 0.0
-        var sumXX = 0.0
-        val pairs = image.pixels.indices.map { i ->
-            val truth = Scene.colour(turn * area.direction((i % 1024).toDouble(), (i / 1024).toDouble()))[1]
-            val drawn = (image.pixels[i] shr 8 and 255).toDouble()
-            sumXY += truth * drawn
-            sumXX += drawn * drawn
-            truth to drawn
-        }
-        val error = sqrt(pairs.map { (t, d) -> (t - d * sumXY / sumXX).let { it * it } }.average())
+        val error = colourError(image, area, panorama, shots)
         assertTrue("Typical colour error is $error of 255", error < 9)
     }
 

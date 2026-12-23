@@ -103,6 +103,9 @@ fun Shot.writeJpeg(file: File, quality: Int) {
 }
 
 class PhotoStore(private val context: Context) {
+    /** The version of this app, so a report says which one made it. */
+    val appVersion: String = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+
 
     /** Saves the picture to the gallery and returns a small upright copy to show on screen. */
     fun save(shot: Shot, name: String, rotation: Int): Bitmap {

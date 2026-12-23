@@ -35,13 +35,15 @@ object Scene {
         return DoubleArray(3) { c -> (70 + 130 * (broad + fine * (0.8 + 0.2 * noise(d, 5.0, 10 + c)))).coerceIn(5.0, 250.0) }
     }
 
-    fun photograph(camera: Camera, rotation: Rotation, gain: Double = 1.0, vignette: Double = 0.0, person: Vec3? = null): RgbImage {
+    fun photograph(
+        camera: Camera, rotation: Rotation, gain: Double = 1.0, vignette: Double = 0.0, person: Vec3? = null, room: Vec3? = null,
+    ): RgbImage {
         val image = RgbImage(camera.width, camera.height)
         parallel(camera.height) { y ->
             for (x in 0 until camera.width) {
                 val local = camera.direction(x.toDouble(), y.toDouble())
                 val light = gain * (1 - vignette * (1 - local.z.pow(4)))
-                val d = rotation * local
+                val d = if (room == null) rotation * local else ontoWall(rotation, rotation * local, room)
                 val rgb = if (person != null && isPerson(d, person)) PERSON else colour(d)
                 var pixel = 255
                 for (c in 0..2) pixel = pixel shl 8 or (rgb[c] * light).roundToInt().coerceIn(0, 255)
@@ -49,6 +51,18 @@ object Scene {
             }
         }
         return image
+    }
+
+    /**
+     * Where a ray from a camera at arm's length ends on the walls of a box, [room] arm's lengths from the middle
+     * to each side. From the middle, the walls look like the usual scene.
+     */
+    private fun ontoWall(rotation: Rotation, ray: Vec3, room: Vec3): Vec3 {
+        val camera = rotation * Vec3(0.0, 0.0, 1.0)
+        fun reach(from: Double, step: Double, side: Double) =
+            if (step > 0) (side - from) / step else if (step < 0) (-side - from) / step else Double.MAX_VALUE
+        val along = minOf(reach(camera.x, ray.x, room.x), reach(camera.y, ray.y, room.y), reach(camera.z, ray.z, room.z))
+        return (camera + ray * along).unit()
     }
 
     val PERSON = doubleArrayOf(230.0, 30.0, 30.0)
