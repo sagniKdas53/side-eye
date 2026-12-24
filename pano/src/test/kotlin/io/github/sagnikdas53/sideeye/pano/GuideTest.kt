@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
 
 class GuideTest {
     private fun same(a: Vec3, b: Vec3) = assertEquals(0.0, (a - b).length, 1e-9)
@@ -59,5 +60,31 @@ class GuideTest {
         val text = String(tagged, Charsets.ISO_8859_1)
         assertTrue(text.contains("CroppedAreaLeftPixels=\"1548\""))
         assertTrue(text.contains("FullPanoHeightPixels=\"2048\""))
+    }
+
+    @Test fun rowsAndColumnsOverlapAndReachTheirEnds() {
+        val row = ShotPlan.horizontal(radians(80.0))
+        assertTrue(row.all { it.pitch == 0.0 })
+        assertTrue("Dots are ${row.size}", 360.0 / row.size <= 80 * 0.6)
+        val column = ShotPlan.vertical(radians(96.0))
+        assertTrue(column.all { it.yaw == 0.0 })
+        assertEquals(PI / 2, column.maxOf { it.pitch }, 1e-9)
+        assertTrue("The lowest dot looks at the ground", column.minOf { it.pitch } < radians(-40.0))
+    }
+
+    @Test fun findsWhereATaggedPictureLies() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+        val area = PanoramaArea(4096, 300, 512, 1000, 800)
+        for (vertical in listOf(false, true)) {
+            assertEquals(PhotoSphere.Placement(area, vertical), PhotoSphere.read(PhotoSphere.tag(jpeg, area, vertical), 1000, 800))
+        }
+        assertEquals(PanoramaArea(4120, 0, 0, 4120, 2060), PhotoSphere.read(jpeg, 4120, 2060)?.area)
+        assertEquals(null, PhotoSphere.read(jpeg, 4000, 3000))
+    }
+
+    @Test fun findsTheLargestFilledRectangle() {
+        val rows = listOf("..###..", ".######", "#######", "...#...").map { row -> BooleanArray(row.length) { row[it] == '#' } }
+        assertEquals(listOf(1, 1, 7, 3), largestRectangle(rows.toTypedArray()))
+        assertEquals(null, largestRectangle(arrayOf(BooleanArray(5))))
     }
 }

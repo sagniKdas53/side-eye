@@ -1,5 +1,6 @@
 package io.github.sagnikdas53.sideeye.pano
 
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.stream.IntStream
 import kotlin.math.ceil
 import kotlin.math.exp
@@ -117,6 +118,12 @@ internal fun blur(data: FloatArray, width: Int, height: Int, sigma: Double): Flo
         }
     }
     return out
+}
+
+/** Reports progress from work that runs on several threads. */
+internal class Counter(private val total: Int, private val report: (Float) -> Unit) {
+    private val done = AtomicInteger()
+    fun tick() = report(done.incrementAndGet().toFloat() / total)
 }
 
 internal fun parallel(count: Int, action: (Int) -> Unit) = IntStream.range(0, count).parallel().forEach(action)

@@ -96,6 +96,7 @@ internal class Aligner(
     private val leaders: List<Boolean>,
     private val spots: List<Int>,
     private val moments: List<Int>,
+    private val onProgress: (Float) -> Unit = {},
 ) {
     private val lenses = shots.map { it.lens }.distinct()
 
@@ -131,13 +132,14 @@ internal class Aligner(
             momentNumbers.map { ZERO }, lenses.map { ZERO }, MAX_NEARNESS,
         )
         var matches = emptyList<Match>()
-        for (round in ROUNDS) {
+        for ((done, round) in ROUNDS.withIndex()) {
             val pairs = overlappingPairs(state.rotations)
+            val counter = Counter(pairs.size) { onProgress((done + it) / ROUNDS.size) }
             // An even spread of points is enough, and keeps the time in check when there are many pairs.
             val budget = if (round === ROUNDS.last()) MAX_POINTS else MAX_POINTS / 2
             val points = (budget / max(1, pairs.size)).coerceIn(60, 1000)
             matches = IntStream.range(0, pairs.size).parallel()
-                .mapToObj { matchPair(pairs[it].first, pairs[it].second, state, round, points) }
+                .mapToObj { i -> matchPair(pairs[i].first, pairs[i].second, state, round, points).also { counter.tick() } }
                 .collect(Collectors.toList()).flatten()
             state = solve(state, matches)
             state = State(state.rotations, state.optics, state.shifts, state.mounts, typicalNearness(matches, state))
@@ -287,7 +289,7 @@ internal class Aligner(
             py[n] = d.y / d.z * reach + cb.centreY
             n++
         }
-        if (!normalise(patch) || far.z < 0.1) return null
+        if (far.z < 0.1 || contrast(patch) < MIN_CONTRAST) return null
 
         // The line, as steps from where the patch would be if it were far away.
         val centre = count / 2
@@ -309,26 +311,22 @@ internal class Aligner(
         val high = bottom - top + 1
 
         val scores = FloatArray(wide * high) { UNSEEN }
-        val other = FloatArray(count)
+        val whole = Probe(b, patch, px, py, 1) ?: return null
+        val rough = Probe(b, patch, px, py, 2)
+        val minX = px.min()
+        val minY = py.min()
+        val maxX = px.max()
+        val maxY = py.max()
         var best = -1
         for (oy in top..bottom) for (ox in left..right) {
             val along = if (lineSquared < 1e-9) 0.0
                 else (((ox - startX) * lineX + (oy - startY) * lineY) / lineSquared).coerceIn(0.0, 1.0)
             if (max(abs(ox - startX - along * lineX), abs(oy - startY - along * lineY)) > radius + 0.5) continue
-            if (px[0] + ox < 0 && px[count - 1] + ox < 0) continue
-            var inside = true
-            for (i in 0 until count) {
-                val qx = px[i] + ox
-                val qy = py[i] + oy
-                if (qx < 0 || qy < 0 || qx > b.width - 1 || qy > b.height - 1) {
-                    inside = false
-                    break
-                }
-                other[i] = b.sample(qx, qy)
-            }
-            if (!inside || !normalise(other)) continue
-            var score = 0f
-            for (i in 0 until count) score += patch[i] * other[i]
+            if (minX + ox < 0 || minY + oy < 0 || maxX + ox >= b.width - 1 || maxY + oy >= b.height - 1) continue
+            // A quarter of the patch is enough to rule out most places.
+            val guess = rough?.score(ox, oy) ?: 1f
+            val score = if (guess < ROUGH_SCORE) guess else whole.score(ox, oy)
+            if (score == UNSEEN) continue
             val at = (oy - top) * wide + ox - left
             scores[at] = score
             if (best < 0 || score > scores[best]) best = at
@@ -350,23 +348,61 @@ internal class Aligner(
         )
     }
 
+    /**
+     * Compares a patch with [image] at whole-pixel steps from its expected points ([px], [py]). The place of each
+     * point between pixels is the same at every step, so it is worked out once. Uses every [stride]th point.
+     */
+    private class Probe private constructor(
+        private val image: GreyImage, private val patch: FloatArray, private val at: IntArray, private val shares: FloatArray,
+    ) {
+        /** From -1 to 1, where 1 is the same picture, or [UNSEEN] where the image is too plain to tell. */
+        fun score(ox: Int, oy: Int): Float {
+            val data = image.data
+            val width = image.width
+            val step = oy * width + ox
+            var sum = 0.0
+            var squares = 0.0
+            var product = 0.0
+            for (i in patch.indices) {
+                val k = at[i] + step
+                val value = data[k] * shares[4 * i] + data[k + 1] * shares[4 * i + 1] +
+                    data[k + width] * shares[4 * i + 2] + data[k + width + 1] * shares[4 * i + 3]
+                sum += value
+                squares += value * value
+                product += value * patch[i]
+            }
+            val energy = squares - sum * sum / patch.size
+            return if (energy < patch.size * MIN_CONTRAST * MIN_CONTRAST) UNSEEN else (product / sqrt(energy)).toFloat()
+        }
+
+        companion object {
+            operator fun invoke(image: GreyImage, patch: FloatArray, px: DoubleArray, py: DoubleArray, stride: Int): Probe? {
+                val side = 2 * PATCH + 1
+                val used = patch.indices.filter { it % side % stride == 0 && it / side % stride == 0 }
+                val values = FloatArray(used.size) { patch[used[it]] }
+                if (!normalise(values)) return null
+                val at = IntArray(used.size)
+                val shares = FloatArray(4 * used.size)
+                for ((n, i) in used.withIndex()) {
+                    val x = floor(px[i]).toInt()
+                    val y = floor(py[i]).toInt()
+                    val fx = (px[i] - x).toFloat()
+                    val fy = (py[i] - y).toFloat()
+                    at[n] = y * image.width + x
+                    shares[4 * n] = (1 - fx) * (1 - fy)
+                    shares[4 * n + 1] = fx * (1 - fy)
+                    shares[4 * n + 2] = (1 - fx) * fy
+                    shares[4 * n + 3] = fx * fy
+                }
+                return Probe(image, values, at, shares)
+            }
+        }
+    }
+
     /** Where the top of a curve through three neighbouring scores lies, between -0.5 and 0.5. */
     private fun peak(before: Float, at: Float, after: Float): Double {
         val bend = before - 2 * at + after
         return if (bend >= -1e-9f) 0.0 else ((before - after) / (2 * bend)).toDouble().coerceIn(-0.5, 0.5)
-    }
-
-    private fun normalise(values: FloatArray): Boolean {
-        val mean = values.average().toFloat()
-        var energy = 0f
-        for (i in values.indices) {
-            values[i] -= mean
-            energy += values[i] * values[i]
-        }
-        if (energy < values.size * MIN_CONTRAST * MIN_CONTRAST) return false
-        val scale = 1 / sqrt(energy)
-        for (i in values.indices) values[i] *= scale
-        return true
     }
 
     /** Keeps the largest group of matches that one turn of the camera explains, with each point at its own distance. */
@@ -503,6 +539,21 @@ internal class Aligner(
     }
 
     private companion object {
+        /** The typical difference from the average. */
+        fun contrast(values: FloatArray): Float {
+            val mean = values.average()
+            return sqrt(values.sumOf { (it - mean) * (it - mean) } / values.size).toFloat()
+        }
+
+        /** Leaves only the pattern, whatever its brightness and contrast. False if there is no pattern. */
+        fun normalise(values: FloatArray): Boolean {
+            val mean = values.average().toFloat()
+            val scale = contrast(values) * sqrt(values.size.toFloat())
+            if (scale < 1e-3f) return false
+            for (i in values.indices) values[i] = (values[i] - mean) / scale
+            return true
+        }
+
         val ONE = doubleArrayOf(1.0)
         val ROUNDS = listOf(
             // Twice, because the focal length can start several percent off, which hides many matches.
@@ -523,6 +574,7 @@ internal class Aligner(
         const val MAX_POINTS = 16_000
         const val MIN_SHARED = 5 // Of 49 test points.
         const val PATCH = 7
+        const val ROUGH_SCORE = 0.6f
         const val MIN_SCORE = 0.8f
         const val MIN_LEAD = 0.04f
         const val MIN_CONTRAST = 1.5f

@@ -15,14 +15,34 @@
     <string name="cancel">Cancel</string>
     <string name="new_panorama">New panorama</string>
     <string name="joining">Joining the shots. Keep the app open.</string>
-    <string name="progress">%1$s: %2$d%%</string>
+    <string name="step_reading">Reading the shots</string>
+    <string name="step_matching">Matching details between shots</string>
+    <string name="step_people">Looking for things that moved</string>
+    <string name="step_cuts">Choosing where shots meet</string>
+    <string name="step_drawing">Drawing the panorama</string>
+    <string name="step_saving">Saving</string>
+    <string name="working_for">%1$d:%2$02d so far</string>
+
+    <string name="mode_horizontal">Horizontal</string>
+    <string name="mode_vertical">Vertical</string>
+    <string name="mode_sphere">Sphere</string>
+    <string name="hint_horizontal">One row of dots around you. Hold the phone upright, point it at the middle of your view and tap Start. Turn either way and finish when you like.</string>
+    <string name="hint_vertical">One column of dots, from the ground to straight up. Hold the phone upright, point it at your subject and tap Start.</string>
+    <string name="hint_sphere">Everything around, above and below you. Hold the phone upright, point it at the middle of your view and tap Start.</string>
+
+    <string name="look_around">Look around</string>
+    <string name="open_panorama">Open a panorama</string>
+    <string name="opening_panorama">Opening\u2026</string>
+    <string name="look_around_hint">Drag to look around. Pinch to zoom, all the way out to a little planet.</string>
+    <string name="not_a_panorama">This picture is not a panorama that Side Eye can open.</string>
+    <string name="cannot_open">The picture could not be opened: %1$s</string>
+    <string name="close">Close</string>
     <string name="crowd">People are walking around (takes 3 shots at each dot, to leave them out)</string>
     <string name="camera_test">Camera test</string>
     <string name="share_shots">Share shots</string>
     <string name="share_picture">Share picture</string>
     <string name="finished_panorama">Finished panorama</string>
     <string name="opening">Opening both cameras…</string>
-    <string name="ready">Hold the phone upright, point it at the middle of your view and tap Start.</string>
     <string name="follow_dots">Turn until the orange dot is in the ring, then hold still. Pivot around the phone, not your body. Finish whenever you have enough.\n%1$d of %2$d dots</string>
     <string name="capture_stopped">The capture stopped. You can still join the shots you have.</string>
     <string name="saved_to">Saved to %1$s</string>

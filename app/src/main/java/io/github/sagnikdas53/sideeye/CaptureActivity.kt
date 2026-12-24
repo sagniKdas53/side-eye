@@ -18,6 +18,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ImageView
+import android.widget.RadioGroup
 import android.widget.TextView
 import io.github.sagnikdas53.sideeye.pano.BurstMerger
 import io.github.sagnikdas53.sideeye.pano.Camera
@@ -25,7 +26,6 @@ import io.github.sagnikdas53.sideeye.pano.CaptureGuide
 import io.github.sagnikdas53.sideeye.pano.PhoneAxes
 import io.github.sagnikdas53.sideeye.pano.PoseHistory
 import io.github.sagnikdas53.sideeye.pano.Rotation
-import io.github.sagnikdas53.sideeye.pano.ShotPlan
 import io.github.sagnikdas53.sideeye.pano.Vec3
 import java.io.File
 import java.util.concurrent.Executors
@@ -43,6 +43,10 @@ class CaptureActivity : Activity(), SensorEventListener {
     private lateinit var testButton: Button
     private lateinit var crowd: CheckBox
     private lateinit var result: ImageView
+    private lateinit var modes: RadioGroup
+    private lateinit var lookButton: Button
+    private lateinit var openButton: Button
+    private lateinit var progress: JoinProgressView
     private lateinit var sensors: SensorManager
 
     private val poses = PoseHistory()
@@ -54,7 +58,7 @@ class CaptureActivity : Activity(), SensorEventListener {
     private var pair: LensPair? = null
 
     /** One capture, from the first dot until its shots are joined. Used on the main thread only. */
-    private class Capture(val guide: CaptureGuide, val level: Rotation, val folder: File) {
+    private class Capture(val mode: CaptureMode, val guide: CaptureGuide, val level: Rotation, val folder: File) {
         val shots = mutableListOf<SavedShot>()
         var moments = 0
         var grabbing = false
@@ -77,6 +81,10 @@ class CaptureActivity : Activity(), SensorEventListener {
         testButton = findViewById(R.id.cameraTest)
         crowd = findViewById(R.id.crowd)
         result = findViewById(R.id.result)
+        modes = findViewById(R.id.modes)
+        lookButton = findViewById(R.id.look)
+        openButton = findViewById(R.id.open)
+        progress = findViewById(R.id.progress)
         sensors = getSystemService(SensorManager::class.java)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mainButton.setOnClickListener { onMainButton() }
@@ -85,10 +93,34 @@ class CaptureActivity : Activity(), SensorEventListener {
         shotsButton.setOnClickListener {
             finished?.shots?.let { shareFile(it, "application/zip", R.string.share_shots) }
         }
+        lookButton.setOnClickListener { finished?.let { view(it.uri) } }
+        result.setOnClickListener { finished?.let { view(it.uri) } }
+        openButton.setOnClickListener {
+            val pick = Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+            startActivityForResult(Intent.createChooser(pick, getString(R.string.open_panorama)), OPEN_REQUEST)
+        }
+        val remembered = getPreferences(MODE_PRIVATE)
+        val last = remembered.getString(MODE_KEY, null)
+        modes.check((CaptureMode.entries.find { it.name == last } ?: CaptureMode.SPHERE).button)
+        modes.setOnCheckedChangeListener { _, _ ->
+            remembered.edit().putString(MODE_KEY, mode().name).apply()
+            showState()
+        }
         testButton.setOnClickListener { startActivity(Intent(this, CameraTestActivity::class.java)) }
         // Shots left over from a capture that was never finished.
         if (savedInstanceState == null) shotsFolder().deleteRecursively()
         showState()
+    }
+
+    private fun mode() = CaptureMode.entries.first { it.button == modes.checkedRadioButtonId }
+
+    private fun view(uri: Uri) = startActivity(
+        Intent(this, ViewerActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+    )
+
+    @Deprecated("The replacement needs a library that this app does not use")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == OPEN_REQUEST && resultCode == RESULT_OK) data?.data?.let(::view)
     }
 
     override fun onStart() {
@@ -214,10 +246,11 @@ class CaptureActivity : Activity(), SensorEventListener {
         val phone = poses.latest() ?: return
         val wide = camera(lenses.wide, live.wideSize)
         val across = acrossUprightPhone(wide, lenses.wide)
-        val targets = ShotPlan.sphere(across, wide.fieldOfViewX + wide.fieldOfViewY - across)
+        val mode = mode()
+        val targets = mode.targets(across, wide.fieldOfViewX + wide.fieldOfViewY - across)
         val folder = File(shotsFolder(), System.currentTimeMillis().toString()).apply { mkdirs() }
         capture = Capture(
-            CaptureGuide(targets, if (crowd.isChecked) CROWD_SHOTS else 1, CROWD_PAUSE_NS),
+            mode, CaptureGuide(targets, if (crowd.isChecked) CROWD_SHOTS else 1, CROWD_PAUSE_NS),
             PhoneAxes.levelTurn((phone * FORWARD).yaw), folder,
         )
         showState()
@@ -307,14 +340,12 @@ class CaptureActivity : Activity(), SensorEventListener {
         closeCameras() // Frees memory for the panorama, and keeps the phone cooler.
         showState()
         val store = PhotoStore(applicationContext)
-        val progress = getString(R.string.progress)
+        progress.start()
         // The writer runs one job at a time, so every shot is on disk before this starts.
         writer.execute {
             val done = try {
                 val saved = current.shots.filter { it.file.length() > 0 }
-                val made = PanoramaMaker(store).make(saved) { step, part ->
-                    runOnUiThread { if (joining) status.text = progress.format(step, (part * 100).toInt()) }
-                }
+                val made = PanoramaMaker(store).make(saved, current.mode, progress::report)
                 Result.success(made)
             } catch (e: Exception) {
                 Result.failure(e)
@@ -327,6 +358,7 @@ class CaptureActivity : Activity(), SensorEventListener {
 
     private fun onJoined(current: Capture, done: Result<FinishedPanorama>) {
         joining = false
+        progress.stop()
         done.onSuccess {
             finished = it
             result.setImageBitmap(it.preview)
@@ -354,6 +386,10 @@ class CaptureActivity : Activity(), SensorEventListener {
         val idle = current == null && done == null && !joining
         crowd.visibility = if (idle) View.VISIBLE else View.GONE
         testButton.visibility = crowd.visibility
+        modes.visibility = crowd.visibility
+        openButton.visibility = crowd.visibility
+        lookButton.visibility = result.visibility
+        progress.visibility = if (joining) View.VISIBLE else View.GONE
         mainButton.isEnabled = !joining && (cameras != null || current != null || done != null)
         when {
             joining -> {
@@ -373,7 +409,7 @@ class CaptureActivity : Activity(), SensorEventListener {
             }
             else -> {
                 mainButton.setText(R.string.start)
-                if (cameras != null) status.setText(R.string.ready)
+                if (cameras != null) status.setText(mode().hint)
             }
         }
     }
@@ -405,6 +441,8 @@ class CaptureActivity : Activity(), SensorEventListener {
 
     private companion object {
         const val CAMERA_REQUEST = 1
+        const val OPEN_REQUEST = 2
+        const val MODE_KEY = "mode"
         const val WIDE = "0.6x"
         const val MAIN = "1x"
         const val MIN_SHOTS = 4 // Two dots, so there is something to join.

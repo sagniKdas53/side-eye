@@ -50,11 +50,22 @@ internal class Seams private constructor(private val owners: IntArray) {
          * [price] says what it costs to use a shot in a direction, or a negative number if it does not reach.
          * [looks] fills in [LOOKS] brightness values around a direction.
          */
-        fun find(shots: Int, price: (Int, Vec3) -> Double, looks: (Int, Vec3, ByteArray, Int) -> Unit): Seams {
+        fun find(
+            shots: Int, onProgress: (Float) -> Unit, price: (Int, Vec3) -> Double, looks: (Int, Vec3, ByteArray, Int) -> Unit,
+        ): Seams {
+            val counter = Counter((SWEEPS + 1) * shots, onProgress)
             val layers = arrayOfNulls<Layer>(shots)
-            parallel(shots) { layers[it] = layer(it, price, looks) }
+            parallel(shots) {
+                layers[it] = layer(it, price, looks)
+                counter.tick()
+            }
             val seams = Search(layers.map { it!! })
-            repeat(SWEEPS) { for (i in 0 until shots) seams.grow(i) }
+            repeat(SWEEPS) {
+                for (i in 0 until shots) {
+                    seams.grow(i)
+                    counter.tick()
+                }
+            }
             return Seams(seams.owners)
         }
 
@@ -122,8 +133,17 @@ internal class Seams private constructor(private val owners: IntArray) {
             return if (p / WIDTH == q / WIDTH) cost else (cost * widthOf(minOf(p, q))).toInt()
         }
 
+        /** Counts the steps, and remembers the one that last changed each grid point and the one that last grew each shot. */
+        private var step = 0
+        private val changed = IntArray(WIDTH * HEIGHT)
+        private val grown = IntArray(layers.size) { -1 }
+
         fun grow(shot: Int) {
             val layer = layers[shot]
+            step++
+            // Nothing has changed around this shot since its last turn, so it would come to the same answer.
+            if (grown[shot] >= 0 && layer.points.none { changed[it] > grown[shot] }) return
+            grown[shot] = step
             val points = layer.points.filter { owners[it] != shot }.toIntArray()
             if (points.isEmpty()) return
             val local = IntArray(WIDTH * HEIGHT) { -1 }
@@ -157,7 +177,10 @@ internal class Seams private constructor(private val owners: IntArray) {
                 flow.excess[i] = stay
             }
             val stays = flow.run()
-            for (i in points.indices) if (!stays[i]) owners[points[i]] = shot
+            for (i in points.indices) if (!stays[i]) {
+                owners[points[i]] = shot
+                changed[points[i]] = step
+            }
         }
     }
 

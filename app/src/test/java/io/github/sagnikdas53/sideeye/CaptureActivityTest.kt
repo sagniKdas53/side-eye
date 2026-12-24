@@ -5,6 +5,8 @@ import android.app.Application
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.widget.Button
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,5 +48,27 @@ class CaptureActivityTest {
             shadowOf(activity.mainLooper).idle()
         }
         assertTrue("Status is: ${status.text}", status.text.contains("does not let the app"))
+    }
+
+    @Test fun remembersTheKindOfPanorama() {
+        val first = Robolectric.buildActivity(CaptureActivity::class.java).setup().get()
+        assertEquals(R.id.sphere, first.findViewById<RadioGroup>(R.id.modes).checkedRadioButtonId)
+        first.findViewById<RadioButton>(R.id.vertical).performClick()
+        val second = Robolectric.buildActivity(CaptureActivity::class.java).setup().get()
+        assertEquals(R.id.vertical, second.findViewById<RadioGroup>(R.id.modes).checkedRadioButtonId)
+    }
+
+    @Test fun progressListsTheStepsAndNeverGoesBack() {
+        val activity = Robolectric.buildActivity(CaptureActivity::class.java).setup().get()
+        val view = activity.findViewById<JoinProgressView>(R.id.progress)
+        view.start()
+        view.report(JoinStep.MATCHING, 0.4f)
+        view.report(JoinStep.READING, 0.9f)
+        shadowOf(activity.mainLooper).idle()
+        val steps = view.findViewById<TextView>(R.id.steps).text.lines()
+        view.stop()
+        assertEquals(JoinStep.entries.size, steps.size)
+        assertTrue(steps[0], steps[0].startsWith("\u2713"))
+        assertTrue(steps[1], steps[1].startsWith("\u25B6") && steps[1].endsWith("39%"))
     }
 }

@@ -21,6 +21,11 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".ViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:label="@string/look_around" />
+        <activity
             android:name=".CameraTestActivity"
             android:exported="false"
             android:label="@string/camera_test"

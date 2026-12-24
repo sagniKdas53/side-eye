@@ -36,7 +36,48 @@
             android:contentDescription="@string/finished_panorama"
             android:scaleType="fitCenter"
             android:visibility="gone" />
+
+        <io.github.sagnikdas53.sideeye.JoinProgressView
+            android:id="@+id/progress"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#000000"
+            android:gravity="center"
+            android:visibility="gone" />
     </FrameLayout>
+
+    <RadioGroup
+        android:id="@+id/modes"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <RadioButton
+            android:id="@+id/horizontal"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/mode_horizontal"
+            android:textColor="#FFFFFF" />
+
+        <RadioButton
+            android:id="@+id/vertical"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/mode_vertical"
+            android:textColor="#FFFFFF" />
+
+        <RadioButton
+            android:id="@+id/sphere"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/mode_sphere"
+            android:textColor="#FFFFFF" />
+    </RadioGroup>
 
     <CheckBox
         android:id="@+id/crowd"
@@ -46,6 +87,15 @@
         android:layout_marginTop="8dp"
         android:text="@string/crowd"
         android:textColor="#FFFFFF" />
+
+    <Button
+        android:id="@+id/look"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginTop="4dp"
+        android:text="@string/look_around"
+        android:visibility="gone" />
 
     <Button
         android:id="@+id/mainButton"
@@ -87,6 +137,14 @@
             android:layout_weight="1"
             android:text="@string/share_shots"
             android:visibility="gone" />
+
+        <Button
+            android:id="@+id/open"
+            style="?android:attr/buttonBarButtonStyle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/open_panorama" />
 
         <Button
             android:id="@+id/cameraTest"

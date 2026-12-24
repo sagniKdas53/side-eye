@@ -36,7 +36,10 @@ internal class Movement private constructor(private val marked: List<BitSet>, va
          * [edge] and [colour] look into a shot in a given direction. Colours are compared as the range found
          * within [LOOSE] of the direction, so an edge that is slightly out of place does not count as movement.
          */
-        fun find(moments: List<Int>, edge: (Int, Vec3) -> Double, colour: (Int, Vec3) -> FloatArray): Movement {
+        fun find(
+            moments: List<Int>, onProgress: (Float) -> Unit, edge: (Int, Vec3) -> Double, colour: (Int, Vec3) -> FloatArray,
+        ): Movement {
+            val counter = Counter(HEIGHT, onProgress)
             val rows = Array(HEIGHT) { emptyList<Pair<Int, Int>>() }
             val disputes = AtomicIntegerArray((WIDTH / BLOCK) * (HEIGHT / BLOCK))
             parallel(HEIGHT) { y ->
@@ -44,9 +47,13 @@ internal class Movement private constructor(private val marked: List<BitSet>, va
                 for (x in 0 until WIDTH) {
                     val d = WHOLE.direction(x.toDouble(), y.toDouble())
                     // One vote for each moment, from the shot that sees this direction nearest its centre.
-                    val voters = moments.indices.filter { edge(it, d) > 0.01 }.groupBy { moments[it] }.values
-                        .map { shots -> shots.maxBy { edge(it, d) } }
+                    val edges = DoubleArray(moments.size) { edge(it, d) }
+                    val voters = moments.indices.filter { edges[it] > 0.01 }.groupBy { moments[it] }.values
+                        .map { shots -> shots.maxBy { edges[it] } }
                     if (voters.size < 2) continue
+                    // Most of the time the shots agree on the very point, and then there is no need to look around it.
+                    val exact = voters.map { Range(listOf(colour(it, d))) }
+                    if (exact.all { near(exact[0], it) }) continue
                     val around = nearby(d)
                     val colours = voters.map { shot -> Range(around.map { colour(shot, it) }) }
                     val agreeing = colours.indices.map { i -> colours.indices.filter { near(colours[i], colours[it]) } }
@@ -60,6 +67,7 @@ internal class Movement private constructor(private val marked: List<BitSet>, va
                     }
                 }
                 rows[y] = found
+                counter.tick()
             }
 
             val marked = moments.map { BitSet(WIDTH * HEIGHT) }

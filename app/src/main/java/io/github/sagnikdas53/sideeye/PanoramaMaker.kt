@@ -5,11 +5,13 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
 import io.github.sagnikdas53.sideeye.pano.Camera
+import io.github.sagnikdas53.sideeye.pano.LYING
 import io.github.sagnikdas53.sideeye.pano.Panorama
 import io.github.sagnikdas53.sideeye.pano.PanoramaArea
 import io.github.sagnikdas53.sideeye.pano.PhotoSphere
 import io.github.sagnikdas53.sideeye.pano.RgbImage
 import io.github.sagnikdas53.sideeye.pano.Rotation
+import io.github.sagnikdas53.sideeye.pano.Step
 import io.github.sagnikdas53.sideeye.pano.Stitcher
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -39,46 +41,83 @@ class FinishedPanorama(
     val uri: Uri,
     val preview: Bitmap,
     val details: String,
+    val placement: PhotoSphere.Placement,
     /** Small copies of the shots and their directions, for working on the joining. Null if they could not be saved. */
     val shots: Uri?,
 )
 
+/** What joining does, in this order. */
+enum class JoinStep(val label: Int) {
+    READING(R.string.step_reading),
+    MATCHING(R.string.step_matching),
+    PEOPLE(R.string.step_people),
+    CUTS(R.string.step_cuts),
+    DRAWING(R.string.step_drawing),
+    SAVING(R.string.step_saving);
+
+    companion object {
+        fun of(step: Step) = when (step) {
+            Step.READING -> READING
+            Step.MATCHING -> MATCHING
+            Step.FINDING_PEOPLE -> PEOPLE
+            Step.PLACING_CUTS -> CUTS
+        }
+    }
+}
+
 /** Joins saved shots into one picture and puts it in the gallery. Slow, so run it on a worker thread. */
 class PanoramaMaker(private val store: PhotoStore) {
 
-    fun make(shots: List<SavedShot>, onProgress: (String, Float) -> Unit): FinishedPanorama {
+    /** [onProgress] gets how much of a step is done, from 0 to 1. Calls may arrive from several threads. */
+    fun make(shots: List<SavedShot>, mode: CaptureMode, onProgress: (JoinStep, Float) -> Unit): FinishedPanorama {
         val started = SystemClock.elapsedRealtime()
+        val vertical = mode == CaptureMode.VERTICAL
         val panorama = Stitcher.align(
-            shots.map { PanoramaShot(it.lens, it.camera, it.rotation, it.moment, it.spot) { load(it.file) } },
-        ) { onProgress("Lining up the shots", it) }
+            shots.map {
+                PanoramaShot(it.lens, it.camera, if (vertical) LYING * it.rotation else it.rotation, it.moment, it.spot) { load(it.file) }
+            },
+        ) { step, part -> onProgress(JoinStep.of(step), part) }
         val aligned = SystemClock.elapsedRealtime()
 
-        val area = chooseArea(panorama)
-        val bitmap = Bitmap.createBitmap(area.width, area.height, Bitmap.Config.ARGB_8888)
+        val area = chooseArea(panorama, mode)
+        val bitmap = Bitmap.createBitmap(
+            if (vertical) area.height else area.width, if (vertical) area.width else area.height, Bitmap.Config.ARGB_8888,
+        )
         bitmap.eraseColor(0xFF000000.toInt())
-        panorama.render(area, { onProgress("Drawing the panorama", it) }) { x, y, pixels, count ->
-            synchronized(bitmap) { bitmap.setPixels(pixels, 0, count, x, y, count, 1) }
+        panorama.render(area, { onProgress(JoinStep.DRAWING, it) }) { x, y, pixels, count ->
+            if (vertical) {
+                // Stand the picture up: each row from left to right becomes a column from bottom to top.
+                val column = IntArray(count) { pixels[count - 1 - it] }
+                synchronized(bitmap) { bitmap.setPixels(column, 0, 1, y, area.width - x - count, 1, count) }
+            } else {
+                synchronized(bitmap) { bitmap.setPixels(pixels, 0, count, x, y, count, 1) }
+            }
         }
-        onProgress("Saving", 1f)
+        onProgress(JoinStep.SAVING, 0f)
         val jpeg = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 93, it) }.toByteArray()
         val name = "SideEye_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}_panorama.jpg"
-        val uri = store.publish(name) { it.write(PhotoSphere.tag(jpeg, area)) }
+        val uri = store.publish(name) { it.write(PhotoSphere.tag(jpeg, area, vertical)) }
 
-        val scale = minOf(1.0, PREVIEW_SIZE.toDouble() / maxOf(area.width, area.height))
+        onProgress(JoinStep.SAVING, PICTURE_PART)
+
+        val scale = minOf(1.0, PREVIEW_SIZE.toDouble() / maxOf(bitmap.width, bitmap.height))
         val preview = Bitmap.createScaledBitmap(
-            bitmap, (area.width * scale).toInt().coerceAtLeast(1), (area.height * scale).toInt().coerceAtLeast(1), true,
+            bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true,
         )
         if (preview !== bitmap) bitmap.recycle()
-        val details = details(shots, panorama, area, aligned - started, SystemClock.elapsedRealtime() - aligned)
+        val details = details(shots, mode, panorama, area, aligned - started, SystemClock.elapsedRealtime() - aligned)
         val zip = runCatching {
-            store.publish(name.replace("panorama.jpg", "shots.zip"), zip = true) { writeShots(shots, details, it) }
+            store.publish(name.replace("panorama.jpg", "shots.zip"), zip = true) { output ->
+                writeShots(shots, details, output) { onProgress(JoinStep.SAVING, PICTURE_PART + (1 - PICTURE_PART) * it) }
+            }
         }.getOrNull()
-        return FinishedPanorama(uri, preview, details, zip)
+        return FinishedPanorama(uri, preview, details, PhotoSphere.Placement(area, vertical), zip)
     }
 
-    private fun writeShots(shots: List<SavedShot>, details: String, output: OutputStream) = ZipOutputStream(output).use { zip ->
+    private fun writeShots(shots: List<SavedShot>, details: String, output: OutputStream, onProgress: (Float) -> Unit) = ZipOutputStream(output).use { zip ->
         val list = StringBuilder("file,lens,width,height,focal,spot,moment,merged,rotation row by row (9)\n")
-        for (shot in shots) {
+        for ((i, shot) in shots.withIndex()) {
+            onProgress(i.toFloat() / shots.size)
             val whole = BitmapFactory.decodeFile(shot.file.path) ?: continue
             val scale = minOf(1.0, SHARED_FOCAL / shot.camera.focal)
             val small = Bitmap.createScaledBitmap(whole, (whole.width * scale).toInt(), (whole.height * scale).toInt(), true)
@@ -105,8 +144,11 @@ class PanoramaMaker(private val store: PhotoStore) {
         return RgbImage(bitmap.width, bitmap.height, pixels).also { bitmap.recycle() }
     }
 
-    private fun details(shots: List<SavedShot>, panorama: Panorama, area: PanoramaArea, alignMs: Long, drawMs: Long) = buildString {
+    private fun details(
+        shots: List<SavedShot>, mode: CaptureMode, panorama: Panorama, area: PanoramaArea, alignMs: Long, drawMs: Long,
+    ) = buildString {
         appendLine("Side Eye ${store.appVersion} panorama report")
+        appendLine("Kind: ${mode.name.lowercase()}")
         appendLine("${area.width}x${area.height}, from a ${area.fullWidth}x${area.fullHeight} sphere")
         for ((lens, same) in shots.withIndex().groupBy { it.value.lens }) {
             val expected = same.first().value.camera
@@ -125,14 +167,15 @@ class PanoramaMaker(private val store: PhotoStore) {
 
     companion object {
         private const val MAX_PIXELS = 34_000_000.0 // An 8192x4096 sphere, about 135 MB while it is drawn.
+        private const val PICTURE_PART = 0.3f // Of the time it takes to save everything.
         private const val PREVIEW_SIZE = 2000
         private const val SHARED_FOCAL = 700.0 // Enough detail for alignment, at a few megabytes for a sphere.
 
-        fun chooseArea(panorama: Panorama): PanoramaArea {
-            val natural = panorama.area(panorama.naturalWidth)
+        fun chooseArea(panorama: Panorama, mode: CaptureMode): PanoramaArea {
+            val natural = mode.area(panorama, panorama.naturalWidth)
             val pixels = natural.width.toDouble() * natural.height
             if (pixels <= MAX_PIXELS) return natural
-            return panorama.area((panorama.naturalWidth * sqrt(MAX_PIXELS / pixels)).toInt() / 16 * 16)
+            return mode.area(panorama, (panorama.naturalWidth * sqrt(MAX_PIXELS / pixels)).toInt() / 16 * 16)
         }
     }
 }

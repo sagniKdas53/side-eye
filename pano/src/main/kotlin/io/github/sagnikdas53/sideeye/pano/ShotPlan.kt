@@ -28,5 +28,19 @@ object ShotPlan {
         }
     }
 
+    /** Directions all the way around at eye level. */
+    fun horizontal(fieldOfViewX: Double, overlap: Double = ROW_OVERLAP): List<Target> {
+        val count = ceil(2 * PI / (fieldOfViewX * (1 - overlap))).toInt()
+        return (0 until count).map { Target(it * 2 * PI / count, 0.0) }
+    }
+
+    /** Directions from the ground in front of you to straight up. */
+    fun vertical(fieldOfViewY: Double, overlap: Double = ROW_OVERLAP): List<Target> {
+        val step = fieldOfViewY * (1 - overlap)
+        val up = generateSequence(0.0) { if (it >= PI / 2) null else minOf(it + step, PI / 2) }.toList()
+        return (up + -step).map { Target(0.0, it) }
+    }
+
+    private const val ROW_OVERLAP = 0.4 // More than a sphere, because each shot has only two neighbours.
     private val POLE_MARGIN = radians(5.0)
 }

@@ -7,6 +7,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -29,6 +30,9 @@ class Shot(
     val load: () -> RgbImage,
 )
 
+/** What [Stitcher.align] does, in this order. */
+enum class Step { READING, MATCHING, FINDING_PEOPLE, PLACING_CUTS }
+
 /** The part of the full sphere that a panorama covers. A full sphere is [fullWidth] by half of that. */
 data class PanoramaArea(val fullWidth: Int, val left: Int, val top: Int, val width: Int, val height: Int) {
     val fullHeight: Int get() = fullWidth / 2
@@ -38,6 +42,12 @@ data class PanoramaArea(val fullWidth: Int, val left: Int, val top: Int, val wid
         PI / 2 - (top + y + 0.5) / fullHeight * PI,
     )
 }
+
+/**
+ * A vertical panorama is drawn lying on its side, as a horizontal one, because a picture of the sphere
+ * stretches things that are far above or below the horizon. Straight up becomes a quarter turn to the right.
+ */
+val LYING: Rotation = Rotation.columns(Vec3(0.0, 0.0, -1.0), Vec3(0.0, 1.0, 0.0), Vec3(1.0, 0.0, 0.0))
 
 /** Receives finished pixels. Calls arrive from several threads, but never for the same pixel twice. */
 fun interface PanoramaSink {
@@ -64,19 +74,28 @@ class Panorama internal constructor(
     val matchCount: Int,
     /** The typical distance between the two sightings of one point, after alignment. */
     val errorDegrees: Double,
+    onProgress: (Step, Float) -> Unit,
 ) {
     private val longest = cameras.maxOf { it.focal * SHARPER }
     private val inverses = rotations.map { it.inverse() }
 
+    /** For each shot, the least that a direction it may show points forward. It rules out most shots quickly. */
+    private val outermost = cameras.map {
+        val corner = hypot(it.width / 2.0, it.height / 2.0) / it.focal * CORNER_ROOM
+        1 / sqrt(1 + corner * corner)
+    }
+
     private val movement = Movement.find(
         shots.map { it.moment },
+        onProgress = { onProgress(Step.FINDING_PEOPLE, it) },
         // A shot that could not be lined up shows everything slightly off, which is not movement.
         edge = { i, d -> if (i in matched) edgeDistance(i, d) else -1.0 },
-        colour = { i, d -> FloatArray(3) { smallColour(sharp, i, it, d) } },
+        colour = { i, d -> smallColour(sharp, i, look(i, d)) },
     )
 
     private val seams = Seams.find(
         shots.size,
+        onProgress = { onProgress(Step.PLACING_CUTS, it) },
         price = { i, d ->
             val edge = edgeDistance(i, d)
             if (edge <= 0) -1.0 else (1 - edge) * EDGE_PRICE + (if (edge < NEAR_EDGE) BORDER_PRICE else 0.0) + (if (cameras[i].focal > longest) 0.0 else SOFT_PRICE) +
@@ -84,7 +103,8 @@ class Panorama internal constructor(
         },
         looks = { i, d, out, at ->
             val v = look(i, d)
-            for (c in 0..2) out[at + c] = smallColour(sharp, i, c, d).roundToInt().coerceIn(0, 255).toByte()
+            val colour = smallColour(sharp, i, v)
+            for (c in 0..2) out[at + c] = colour[c].roundToInt().coerceIn(0, 255).toByte()
             // Four points around the middle, so that thin lines between grid points still count.
             val light = gains[i][1] * exp(falloffs[i][1] * cornerLoss(v)).toFloat()
             val focal = cameras[i].reach(v) * grey[i].width / cameras[i].width
@@ -147,6 +167,38 @@ class Panorama internal constructor(
     }
 
     /**
+     * The largest area without any empty part, for views that do not cover the whole sphere. With [halfway],
+     * it also stays within a quarter turn to each side of the middle.
+     */
+    fun trimmedArea(fullWidth: Int, halfway: Boolean = false): PanoramaArea {
+        val whole = area(fullWidth)
+        val look = PanoramaArea(LOOK, 0, 0, LOOK, LOOK / 2)
+        val scale = fullWidth / LOOK.toDouble()
+        val rows = LOOK / 2
+        val closed = whole.width == fullWidth && !halfway
+        val first = if (halfway) LOOK / 4 else (whole.left / scale).toInt()
+        val columns = if (halfway) LOOK / 2 else LOOK
+        val filled = Array(rows) { BooleanArray(columns) }
+        parallel(rows) { y ->
+            for (x in 0 until columns) {
+                val d = look.direction((x + first).toDouble(), y.toDouble())
+                filled[y][x] = shots.indices.any { edgeDistance(it, d) > 0.01 }
+            }
+        }
+        val (left, top, right, bottom) = largestRectangle(filled) ?: return whole
+        // One step in from every edge that is cut out of a ragged one.
+        val x0 = if (closed && right - left == LOOK || halfway && left == 0) left else left + 1
+        val x1 = if (closed && right - left == LOOK || halfway && right == columns) right else right - 1
+        val y0 = if (top == 0) 0 else top + 1
+        val y1 = if (bottom == rows) rows else bottom - 1
+        if (x1 <= x0 || y1 <= y0) return whole
+        return PanoramaArea(
+            fullWidth, ((x0 + first) * scale).toInt() % fullWidth, (y0 * scale).toInt(),
+            ((x1 - x0) * scale).toInt(), ((y1 - y0) * scale).toInt(),
+        )
+    }
+
+    /**
      * Draws the panorama. Fine detail comes from the one shot chosen for each pixel, so moving things
      * do not leave ghosts. Broad colour fades from one shot to the next, so no edges show between them.
      */
@@ -177,7 +229,8 @@ class Panorama internal constructor(
                     if (edge <= -LOW_REACH) continue
                     // Shots reach a little past their edge here, because full-size pixels look between these points.
                     val weight = near[i].toFloat() * (if (edge > 0) 1f else 1e-3f)
-                    for (c in 0..2) sum[c] += weight * smallColour(low, i, c, d)
+                    val colour = smallColour(low, i, look(i, d))
+                    for (c in 0..2) sum[c] += weight * colour[c]
                     total += weight
                 }
                 if (total > 0) for (c in 0..2) average[c][at] = sum[c] / total
@@ -271,19 +324,21 @@ class Panorama internal constructor(
     /** Turns a panorama direction into a direction from the camera of shot [i]. */
     private fun look(i: Int, d: Vec3) = warp.bend(i, inverses[i] * d)
 
-    private fun smallColour(from: List<Planes>, i: Int, channel: Int, d: Vec3): Float {
-        val v = look(i, d)
+    /** The evened-out colour of a small copy of shot [i], in camera direction [v]. */
+    private fun smallColour(from: List<Planes>, i: Int, v: Vec3): FloatArray {
         val small = from[i]
         val focal = cameras[i].reach(v) * small.width / cameras[i].width
-        val light = gains[i][channel] * exp(falloffs[i][channel] * cornerLoss(v)).toFloat()
-        return light * small.sample(
-            channel, v.x / v.z * focal + (small.width - 1) / 2.0, v.y / v.z * focal + (small.height - 1) / 2.0,
-        )
+        val x = v.x / v.z * focal + (small.width - 1) / 2.0
+        val y = v.y / v.z * focal + (small.height - 1) / 2.0
+        val loss = cornerLoss(v)
+        return FloatArray(3) { gains[i][it] * exp(falloffs[i][it] * loss).toFloat() * small.sample(it, x, y) }
     }
 
     /** How far inside the shot a direction is: 1 in the centre, 0 on the edge, negative outside. */
     private fun edgeDistance(i: Int, d: Vec3): Double {
-        val v = look(i, d)
+        val straight = inverses[i] * d
+        if (straight.z < outermost[i]) return -1.0
+        val v = warp.bend(i, straight)
         if (v.z < 0.05) return -1.0
         val camera = cameras[i]
         val reach = camera.reach(v)
@@ -347,6 +402,7 @@ class Panorama internal constructor(
         const val LOOK = 720
         const val LOW_STEP = 8
         const val LOW_REACH = 0.1
+        const val CORNER_ROOM = 1.4 // Allows for bends, and for looking a little past the edge.
         const val SHARPER = 0.95
         const val FADE = 3 // Steps to each side.
         const val FADE_STEP = 0.02 // About 1.1 degrees.
@@ -362,6 +418,30 @@ class Panorama internal constructor(
     }
 }
 
+/** The biggest all-true rectangle, as left, top, right and bottom. The last two are just outside it. */
+internal fun largestRectangle(filled: Array<BooleanArray>): List<Int>? {
+    val width = filled[0].size
+    val heights = IntArray(width + 1) // The extra column always ends the last rectangle.
+    var best: List<Int>? = null
+    var bestSize = 0
+    for (y in filled.indices) {
+        val open = ArrayDeque<Int>()
+        for (x in 0..width) {
+            if (x < width) heights[x] = if (filled[y][x]) heights[x] + 1 else 0
+            while (open.isNotEmpty() && heights[open.last()] >= heights[x]) {
+                val height = heights[open.removeLast()]
+                val left = if (open.isEmpty()) 0 else open.last() + 1
+                if (height * (x - left) > bestSize) {
+                    bestSize = height * (x - left)
+                    best = listOf(left, y + 1 - height, x, y + 1)
+                }
+            }
+            open.addLast(x)
+        }
+    }
+    return best
+}
+
 /** Works out how the shots fit together. */
 object Stitcher {
     private const val LOW_FOCAL = 120.0
@@ -369,7 +449,7 @@ object Stitcher {
     private const val SHARP_BLUR = 0.8
     private const val GAIN_SIGMA = 0.3
 
-    fun align(shots: List<Shot>, onProgress: (Float) -> Unit = {}): Panorama {
+    fun align(shots: List<Shot>, onProgress: (Step, Float) -> Unit = { _, _ -> }): Panorama {
         require(shots.isNotEmpty()) { "A panorama needs at least one shot" }
         val small = ArrayList<SmallShot>(shots.size)
         val low = ArrayList<Planes>(shots.size)
@@ -383,9 +463,11 @@ object Stitcher {
             val soft = shrink(image, shot.camera, LOW_FOCAL)
             low += soft.blurred(LOW_BLUR)
             sharp += soft.blurred(SHARP_BLUR)
-            onProgress((i + 1f) / shots.size)
+            onProgress(Step.READING, (i + 1f) / shots.size)
         }
-        val alignment = Aligner(small, shots.map { it.rotation }, leaders(shots), shots.map { it.spot }, shots.map { it.moment }).align()
+        val alignment = Aligner(small, shots.map { it.rotation }, leaders(shots), shots.map { it.spot }, shots.map { it.moment }) {
+            onProgress(Step.MATCHING, it)
+        }.align()
         val cameras = shots.map {
             it.camera.copy(focal = it.camera.focal * alignment.focalScales.getValue(it.lens), bend = alignment.bends.getValue(it.lens))
         }
@@ -396,7 +478,7 @@ object Stitcher {
         val warp = Warp.find(alignment.sightings, cameras, alignment.rotations)
         return Panorama(
             shots, low, sharp, alignment.rotations, cameras, warp, light.gains, light.falloffs,
-            small.map { it.grey }, placed, alignment.sightings.size, alignment.errorDegrees,
+            small.map { it.grey }, placed, alignment.sightings.size, alignment.errorDegrees, onProgress,
         )
     }
 

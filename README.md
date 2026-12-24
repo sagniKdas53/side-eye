@@ -5,7 +5,7 @@ An Android camera app that aims to take a 0.6x and a 1x picture at once and turn
 ## Taking a panorama
 
 Tap **Start panorama** and turn until the orange dot is in the ring. The app takes a picture with both cameras
-when you hold still, then shows the next dot. Nineteen dots cover the whole sphere on a POCO F5, and you can
+when you hold still, then shows the next dot. Nineteen dots cover a whole sphere on a POCO F5, and you can
 finish at any point. The app joins the shots on the phone and saves the result to `Pictures/SideEye`, marked as
 a panorama so gallery apps can let you look around in it.
 
@@ -13,6 +13,17 @@ If people are walking around, tick the box before you start. The app then takes 
 
 Next to each panorama, the app saves small copies of the shots and their directions as a zip file in
 `Downloads`. **Share shots** sends that file, which is what is needed to work on a panorama that joined badly.
+
+Choose the kind of panorama before you start:
+
+- **Horizontal:** one row of dots around you.
+- **Vertical:** one column of dots, from the ground to straight up. It is saved as a tall picture.
+- **Sphere:** everything around, above and below you.
+
+The ragged edges of a row or column are cut off, never filled in.
+
+**Look around** shows the result from the inside. Drag to turn, pinch to zoom, and zoom all the way out to see the
+sphere as a little planet. **Open a panorama** does the same for any saved panorama.
 
 ## Camera test
 
