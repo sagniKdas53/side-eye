@@ -69,12 +69,16 @@ data class Report(
         if (lens.physicalIds.isNotEmpty()) append(", combines ${lens.physicalIds.sorted().joinToString("+")}")
         if (lens.minZoom < 1f) append(String.format(Locale.US, ", zooms out to %.2fx", lens.minZoom))
         if (!lens.takesPhotos) append(", not a photo camera")
+        lens.processing?.let { append("\n     ${it.describe()}") }
     }
 
     companion object {
-        /** Together beats one after the other, then the smaller time gap wins. */
+        /**
+         * Together beats one after the other, then the smaller time gap wins. A combined camera comes last of
+         * the ways that work together: the POCO F5's one crops the 0.6x picture to the 1x view.
+         */
         val PREFERENCE: Comparator<Attempt> =
-            compareBy({ !it.method.together }, { it.gapMs ?: Double.MAX_VALUE })
+            compareBy({ !it.method.together }, { it.method == Method.COMBINED }, { it.gapMs ?: Double.MAX_VALUE })
 
         fun formatGap(ms: Double): String =
             if (ms < 1000) String.format(Locale.US, "%.1f ms", ms) else String.format(Locale.US, "%.1f s", ms / 1000)

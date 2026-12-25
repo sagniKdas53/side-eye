@@ -1,0 +1,27 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # This repository uses SHA-256 commit ids, which checkout supports from v6.0.3 on.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew --continue test assembleDebug lintDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: side-eye-apk
+          path: app/build/outputs/apk/debug/app-debug.apk

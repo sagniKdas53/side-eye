@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "side-eye"
-include(":app")
+include(":app", ":pano")

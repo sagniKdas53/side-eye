@@ -46,7 +46,7 @@ class CameraTest(context: Context) {
             } catch (e: InterruptedException) {
                 throw e
             } catch (e: Exception) {
-                attempts += Attempt(method, cameras, worked = false, "$size: ${DualCapture.describe(e)}")
+                attempts += Attempt(method, cameras, worked = false, "$size: ${describe(e)}")
                 return false
             }
         }
@@ -95,7 +95,7 @@ class CameraTest(context: Context) {
             )
             TestOutcome(report.copy(savedTo = PhotoStore.FOLDER), main, wide)
         } catch (e: Exception) {
-            TestOutcome(report.copy(savedTo = "nowhere: ${DualCapture.describe(e)}"), null, null)
+            TestOutcome(report.copy(savedTo = "nowhere: ${describe(e)}"), null, null)
         }
     }
 }

@@ -29,11 +29,35 @@ data class Lens(
     val minZoom: Float = 1f,
     val sensorOrientation: Int = 90,
     val sharedClock: Boolean = true,
+    /** What the camera offers for doing our own processing. */
+    val processing: Processing? = null,
 ) {
     /** Focal length on a 35 mm frame, which makes lenses on different sensors comparable. */
     val equivalentMm: Float get() = focalMm * 43.27f / hypot(sensorWidthMm, sensorHeightMm)
     val sensorArea: Float get() = sensorWidthMm * sensorHeightMm
+
+    /** Focal length in pixels at a given photo size. A size of another shape is cropped from the sensor's centre. */
+    fun focalPixels(size: PhotoSize): Double =
+        focalMm.toDouble() * maxOf(size.width / sensorWidthMm, size.height / sensorHeightMm)
+
     val largest: PhotoSize? get() = yuvSizes.maxByOrNull { it.pixels }
+}
+
+data class Processing(
+    /** Size of unprocessed sensor pictures, or null if the phone keeps them from apps. */
+    val raw: PhotoSize?,
+    val largestJpeg: PhotoSize?,
+    val manualExposure: Boolean,
+    val noiseReductionCanBeOff: Boolean,
+    val correctsDistortion: Boolean,
+    val describesDistortion: Boolean,
+) {
+    fun describe(): String {
+        fun yes(value: Boolean) = if (value) "yes" else "no"
+        return "raw photos ${raw ?: "no"}, largest JPEG ${largestJpeg ?: "none"}, " +
+            "manual exposure ${yes(manualExposure)}, noise reduction can be off ${yes(noiseReductionCanBeOff)}, " +
+            "corrects distortion ${yes(correctsDistortion)}, describes distortion ${yes(describesDistortion)}"
+    }
 }
 
 data class LensPair(val main: Lens, val wide: Lens)
