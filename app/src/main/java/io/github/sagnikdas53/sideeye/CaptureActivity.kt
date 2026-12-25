@@ -11,6 +11,7 @@ import android.hardware.SensorManager
 import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.View
@@ -26,6 +27,8 @@ import io.github.sagnikdas53.sideeye.pano.CaptureGuide
 import io.github.sagnikdas53.sideeye.pano.PhoneAxes
 import io.github.sagnikdas53.sideeye.pano.PoseHistory
 import io.github.sagnikdas53.sideeye.pano.Rotation
+import io.github.sagnikdas53.sideeye.pano.ShotPlan
+import io.github.sagnikdas53.sideeye.pano.Target
 import io.github.sagnikdas53.sideeye.pano.Vec3
 import java.io.File
 import java.util.concurrent.Executors
@@ -46,6 +49,7 @@ class CaptureActivity : Activity(), SensorEventListener {
     private lateinit var modes: RadioGroup
     private lateinit var lookButton: Button
     private lateinit var openButton: Button
+    private lateinit var retakeButton: Button
     private lateinit var progress: JoinProgressView
     private lateinit var sensors: SensorManager
 
@@ -57,16 +61,42 @@ class CaptureActivity : Activity(), SensorEventListener {
     private var opening: Thread? = null
     private var pair: LensPair? = null
 
-    /** One capture, from the first dot until its shots are joined. Used on the main thread only. */
-    private class Capture(val mode: CaptureMode, val guide: CaptureGuide, val level: Rotation, val folder: File) {
+    /**
+     * One capture, from the first dot until its shots are joined, and longer if some places can be taken again.
+     * [later] are dots that come after all of the first ones. Used on the main thread only.
+     */
+    private class Capture(val mode: CaptureMode, targets: List<Target>, var later: List<Target>, val level: Rotation, val folder: File) {
+        var guide = CaptureGuide(targets)
+            private set
+        private var spotsBefore = 0 // In earlier guides.
+        var again = false // Whether this is a second look at places seen before.
+            private set
         val shots = mutableListOf<SavedShot>()
         var moments = 0
         var grabbing = false
         var running = true
+
+        /** Whether the motion sensor has kept running since the start. If not, new dots would be in the wrong places. */
+        var steady = true
+
+        fun spotNumber(spot: Int) = spotsBefore + spot
+
+        fun goOn(targets: List<Target>) {
+            spotsBefore += guide.targets.size
+            guide = CaptureGuide(targets)
+            later = emptyList()
+            again = true
+            running = true
+        }
     }
 
     private var capture: Capture? = null
     private var joining = false
+    private var listening = false
+    private var viewing = false // Whether the finished panorama is open in the viewer.
+    private var lastReadingNs = 0L
+    private var leftAtMs = 0L
+    private var awayMs = 0L // How long the app was left while joining, which Android slows down.
     private var finished: FinishedPanorama? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,12 +114,14 @@ class CaptureActivity : Activity(), SensorEventListener {
         modes = findViewById(R.id.modes)
         lookButton = findViewById(R.id.look)
         openButton = findViewById(R.id.open)
+        retakeButton = findViewById(R.id.retake)
+        retakeButton.setOnClickListener { retake() }
         progress = findViewById(R.id.progress)
         sensors = getSystemService(SensorManager::class.java)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mainButton.setOnClickListener { onMainButton() }
         shareButton.setOnClickListener { finished?.let { shareFile(it.uri, "image/jpeg", R.string.share_picture) } }
-        detailsButton.setOnClickListener { finished?.let { shareText(it.details + "\n\n" + lensReport()) } }
+        detailsButton.setOnClickListener { finished?.let { shareText(it.details + away() + "\n\n" + lensReport()) } }
         shotsButton.setOnClickListener {
             finished?.shots?.let { shareFile(it, "application/zip", R.string.share_shots) }
         }
@@ -114,9 +146,10 @@ class CaptureActivity : Activity(), SensorEventListener {
 
     private fun mode() = CaptureMode.entries.first { it.button == modes.checkedRadioButtonId }
 
-    private fun view(uri: Uri) = startActivity(
-        Intent(this, ViewerActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-    )
+    private fun view(uri: Uri) {
+        viewing = true
+        startActivity(Intent(this, ViewerActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
 
     @Deprecated("The replacement needs a library that this app does not use")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -125,19 +158,24 @@ class CaptureActivity : Activity(), SensorEventListener {
 
     override fun onStart() {
         super.onStart()
+        if (joining && leftAtMs > 0) awayMs += SystemClock.elapsedRealtime() - leftAtMs
+        leftAtMs = 0
+        viewing = false
         val sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
         if (sensor == null) {
             status.setText(R.string.no_motion_sensor)
             return
         }
-        sensors.registerListener(this, sensor, SENSOR_PERIOD_US)
+        if (!listening) sensors.registerListener(this, sensor, SENSOR_PERIOD_US)
+        listening = true
         if (hasCameraPermission()) openCameras() else requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
     }
 
     override fun onStop() {
         super.onStop()
-        sensors.unregisterListener(this)
-        // The motion sensor may start again from another direction, so this capture cannot go on.
+        if (joining) leftAtMs = SystemClock.elapsedRealtime()
+        // Looking at the result should not spoil the chance to take some places again.
+        if (!joining && !viewing) stopListening()
         capture?.running = false
         closeCameras()
         showState()
@@ -145,7 +183,15 @@ class CaptureActivity : Activity(), SensorEventListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopListening()
         writer.shutdown()
+    }
+
+    /** The motion sensor may start again from another direction, so a capture cannot go on after this. */
+    private fun stopListening() {
+        sensors.unregisterListener(this)
+        listening = false
+        capture?.steady = false
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
@@ -157,7 +203,7 @@ class CaptureActivity : Activity(), SensorEventListener {
     private fun hasCameraPermission() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     private fun openCameras() {
-        if (cameras != null || opening != null || joining) return
+        if (cameras != null || opening != null || joining || finished != null) return
         status.setText(R.string.opening)
         val manager = getSystemService(CameraManager::class.java)
         opening = thread(name = "open-cameras") {
@@ -213,6 +259,11 @@ class CaptureActivity : Activity(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        if (event.timestamp - lastReadingNs > MAX_SENSOR_GAP_NS && capture?.steady == true) {
+            capture?.steady = false
+            if (finished != null) showState()
+        }
+        lastReadingNs = event.timestamp
         val matrix = FloatArray(9)
         SensorManager.getRotationMatrixFromVector(matrix, event.values)
         poses.add(event.timestamp, PhoneAxes.fromMatrix(matrix))
@@ -226,7 +277,7 @@ class CaptureActivity : Activity(), SensorEventListener {
             joining -> Unit
             finished != null -> {
                 finished = null
-                capture = null
+                capture?.let(::discard)
                 openCameras()
                 showState()
             }
@@ -250,9 +301,20 @@ class CaptureActivity : Activity(), SensorEventListener {
         val targets = mode.targets(across, wide.fieldOfViewX + wide.fieldOfViewY - across)
         val folder = File(shotsFolder(), System.currentTimeMillis().toString()).apply { mkdirs() }
         capture = Capture(
-            mode, CaptureGuide(targets, if (crowd.isChecked) CROWD_SHOTS else 1, CROWD_PAUSE_NS),
+            mode, targets, if (crowd.isChecked) ShotPlan.secondLook(targets) else emptyList(),
             PhoneAxes.levelTurn((phone * FORWARD).yaw), folder,
         )
+        showState()
+    }
+
+    /** Goes back to the places where someone hides the scene. All shots are then joined again. */
+    private fun retake() {
+        val current = capture ?: return
+        val places = finished?.unsettled?.take(MAX_RETAKES) ?: return
+        finished = null
+        result.setImageDrawable(null)
+        current.goOn(places)
+        openCameras()
         showState()
     }
 
@@ -269,7 +331,7 @@ class CaptureActivity : Activity(), SensorEventListener {
         view.showGuide(current.guide, pointing)
         // A burst in the dark is about 140 MB, so let the phone save one before taking the next.
         if (current.grabbing || waitingToSave.get() > 0) return
-        val spot = current.guide.spotToShoot(frame.timestampNs, pointing * FORWARD, poses.speedAt(time)) ?: return
+        val spot = current.guide.spotToShoot(pointing * FORWARD, poses.speedAt(time)) ?: return
         takeShots(current, spot, frame.timestampNs)
     }
 
@@ -277,9 +339,7 @@ class CaptureActivity : Activity(), SensorEventListener {
         val live = cameras ?: return
         val lenses = pair ?: return
         current.grabbing = true
-        // Later shots of a spot only serve to tell who moved, which the 0.6x lens does alone.
-        val wantMain = current.guide.shotsAt(spot) == 0
-        live.grab(fromNs, wantMain) { wide, main ->
+        live.grab(fromNs) { wide, main ->
             waitingToSave.incrementAndGet()
             runOnUiThread {
                 current.grabbing = false
@@ -288,18 +348,20 @@ class CaptureActivity : Activity(), SensorEventListener {
                     return@runOnUiThread
                 }
                 val moment = current.moments++
+                val number = current.spotNumber(spot)
                 val placed = listOfNotNull(
-                    place(current, lenses.wide, WIDE, wide, moment, spot),
-                    if (wantMain) place(current, lenses.main, MAIN, main, moment, spot) else null,
+                    place(current, lenses.wide, WIDE, wide, moment, number),
+                    place(current, lenses.main, MAIN, main, moment, number),
                 )
                 // The hand moved while the pictures were taken, so stay on this dot and try again.
-                if (placed.size < (if (wantMain) 2 else 1)) {
+                if (placed.size < 2) {
                     waitingToSave.decrementAndGet()
                     return@runOnUiThread
                 }
-                current.guide.took(spot, wide.last().timestampNs)
+                current.guide.took(spot)
                 getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
                 save(current, placed)
+                if (current.guide.finished && current.later.isNotEmpty()) current.goOn(current.later)
                 showState()
                 if (current.guide.finished) join(current)
             }
@@ -337,6 +399,7 @@ class CaptureActivity : Activity(), SensorEventListener {
     private fun join(current: Capture) {
         current.running = false
         joining = true
+        awayMs = 0
         closeCameras() // Frees memory for the panorama, and keeps the phone cooler.
         showState()
         val store = PhotoStore(applicationContext)
@@ -362,7 +425,7 @@ class CaptureActivity : Activity(), SensorEventListener {
         done.onSuccess {
             finished = it
             result.setImageBitmap(it.preview)
-            discard(current)
+            if (it.unsettled.isEmpty()) discard(current)
             showState()
         }.onFailure {
             showState()
@@ -389,6 +452,9 @@ class CaptureActivity : Activity(), SensorEventListener {
         modes.visibility = crowd.visibility
         openButton.visibility = crowd.visibility
         lookButton.visibility = result.visibility
+        val places = if (current?.steady == true) done?.unsettled.orEmpty().size.coerceAtMost(MAX_RETAKES) else 0
+        retakeButton.visibility = if (places > 0) View.VISIBLE else View.GONE
+        if (places > 0) retakeButton.text = resources.getQuantityString(R.plurals.retake, places, places)
         progress.visibility = if (joining) View.VISIBLE else View.GONE
         mainButton.isEnabled = !joining && (cameras != null || current != null || done != null)
         when {
@@ -398,13 +464,14 @@ class CaptureActivity : Activity(), SensorEventListener {
             }
             done != null -> {
                 mainButton.setText(R.string.new_panorama)
-                status.text = getString(R.string.saved_to, PhotoStore.FOLDER)
+                status.text = getString(R.string.saved_to, PhotoStore.FOLDER) +
+                    if (places > 0) "\n" + getString(R.string.retake_hint) else ""
             }
             current != null -> {
                 val enough = current.shots.size >= MIN_SHOTS
                 mainButton.setText(if (enough) R.string.finish else R.string.cancel)
                 status.text = if (current.running) {
-                    getString(R.string.follow_dots, current.guide.spotsDone, current.guide.targets.size)
+                    getString(if (current.again) R.string.follow_again else R.string.follow_dots, current.guide.spotsDone, current.guide.targets.size)
                 } else getString(R.string.capture_stopped)
             }
             else -> {
@@ -428,6 +495,8 @@ class CaptureActivity : Activity(), SensorEventListener {
         startActivity(Intent.createChooser(send, getString(title)))
     }
 
+    private fun away() = if (awayMs < 1000) "" else "\nThe app was left for ${awayMs / 1000} s of that"
+
     private fun lensReport() = pair?.let { lenses ->
         listOf(WIDE to lenses.wide, MAIN to lenses.main).joinToString("\n") { (name, lens) ->
             "$name camera #${lens.id}: ${lens.processing?.describe()}"
@@ -446,8 +515,8 @@ class CaptureActivity : Activity(), SensorEventListener {
         const val WIDE = "0.6x"
         const val MAIN = "1x"
         const val MIN_SHOTS = 4 // Two dots, so there is something to join.
-        const val CROWD_SHOTS = 3
-        const val CROWD_PAUSE_NS = 1_500_000_000L
+        const val MAX_RETAKES = 6
+        const val MAX_SENSOR_GAP_NS = 1_000_000_000L
         const val MAX_BLUR_SPEED = 8.0
         const val SENSOR_PERIOD_US = 10_000
         const val SHOT_QUALITY = 95

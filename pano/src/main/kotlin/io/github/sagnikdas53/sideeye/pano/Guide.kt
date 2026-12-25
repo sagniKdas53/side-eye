@@ -79,39 +79,27 @@ object PhoneAxes {
 }
 
 /** Decides when to take a shot, and where to point next. */
-class CaptureGuide(
-    val targets: List<Target>,
-    private val shotsPerSpot: Int,
-    private val pauseNs: Long,
-) {
+class CaptureGuide(val targets: List<Target>) {
     private val directions = targets.map { Vec3.of(it.yaw, it.pitch) }
-    private val taken = IntArray(targets.size)
-    private var lastSpot = -1
-    private var lastShotNs = 0L
+    private val done = BooleanArray(targets.size)
 
-    fun shotsAt(spot: Int) = taken[spot]
-    fun isDone(spot: Int) = taken[spot] >= shotsPerSpot
+    fun isDone(spot: Int) = done[spot]
     val spotsDone: Int get() = targets.indices.count(::isDone)
     val finished: Boolean get() = spotsDone == targets.size
 
     /** The spot to photograph right now, or null if the phone is not pointing at one or is still moving. */
-    fun spotToShoot(timeNs: Long, forward: Vec3, degreesPerSecond: Double): Int? {
+    fun spotToShoot(forward: Vec3, degreesPerSecond: Double): Int? {
         if (degreesPerSecond > MAX_SPEED) return null
         val spot = nearest(forward) ?: return null
-        if (degrees(forward.angleTo(directions[spot])) > MAX_MISS_DEGREES) return null
-        // People need time to walk on before the next shot of the same spot can help.
-        if (spot == lastSpot && timeNs - lastShotNs < pauseNs) return null
-        return spot
+        return spot.takeIf { degrees(forward.angleTo(directions[it])) <= MAX_MISS_DEGREES }
     }
 
-    /** The closest spot that still needs shots. */
+    /** The closest spot that still needs a shot. */
     fun nearest(forward: Vec3): Int? =
         targets.indices.filterNot(::isDone).minByOrNull { forward.angleTo(directions[it]) }
 
-    fun took(spot: Int, timeNs: Long) {
-        taken[spot]++
-        lastSpot = spot
-        lastShotNs = timeNs
+    fun took(spot: Int) {
+        done[spot] = true
     }
 
     companion object {

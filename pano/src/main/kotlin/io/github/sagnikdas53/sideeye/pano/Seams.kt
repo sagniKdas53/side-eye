@@ -42,16 +42,18 @@ internal class Seams private constructor(private val owners: IntArray) {
         const val LOOKS = 7
         private const val SCALE = 1000
         private const val SAME = 25 // The cost of a cut where both shots look the same.
+        private const val WHOLE_PRICE = 1000 // What a cut costs on top of that where it would show.
         private const val DIFFERENT = 45 // Difference in brightness that counts as completely different.
         private const val SWEEPS = 2
-        private val WHOLE = PanoramaArea(WIDTH, 0, 0, WIDTH, HEIGHT)
+        private val direction = PanoramaArea(WIDTH, 0, 0, WIDTH, HEIGHT).directions()
 
         /**
          * [price] says what it costs to use a shot in a direction, or a negative number if it does not reach.
-         * [looks] fills in [LOOKS] brightness values around a direction.
+         * [looks] fills in [LOOKS] brightness values around a direction. [whole] says where cuts should stay away.
          */
         fun find(
             shots: Int, onProgress: (Float) -> Unit, price: (Int, Vec3) -> Double, looks: (Int, Vec3, ByteArray, Int) -> Unit,
+            whole: (Vec3) -> Boolean,
         ): Seams {
             val counter = Counter((SWEEPS + 1) * shots, onProgress)
             val layers = arrayOfNulls<Layer>(shots)
@@ -59,7 +61,7 @@ internal class Seams private constructor(private val owners: IntArray) {
                 layers[it] = layer(it, price, looks)
                 counter.tick()
             }
-            val seams = Search(layers.map { it!! })
+            val seams = Search(layers.map { it!! }, BooleanArray(WIDTH * HEIGHT) { whole(direction(it)) })
             repeat(SWEEPS) {
                 for (i in 0 until shots) {
                     seams.grow(i)
@@ -75,7 +77,7 @@ internal class Seams private constructor(private val owners: IntArray) {
             val prices = IntArray(WIDTH * HEIGHT)
             var n = 0
             for (at in index.indices) {
-                val d = WHOLE.direction((at % WIDTH).toDouble(), (at / WIDTH).toDouble())
+                val d = direction(at)
                 val p = price(shot, d)
                 if (p < 0) continue
                 index[at] = n
@@ -83,7 +85,7 @@ internal class Seams private constructor(private val owners: IntArray) {
                 prices[n++] = (p * SCALE * widthOf(at)).toInt()
             }
             val seen = ByteArray(n * LOOKS)
-            for (i in 0 until n) looks(shot, WHOLE.direction((points[i] % WIDTH).toDouble(), (points[i] / WIDTH).toDouble()), seen, i * LOOKS)
+            for (i in 0 until n) looks(shot, direction(points[i]), seen, i * LOOKS)
             return Layer(points.copyOf(n), index, prices.copyOf(n), seen)
         }
 
@@ -103,7 +105,7 @@ internal class Seams private constructor(private val owners: IntArray) {
      * Improves the choice one shot at a time: each step finds the best region to hand over to that shot,
      * which is the same problem as the most water that can flow through a network of pipes.
      */
-    private class Search(private val layers: List<Layer>) {
+    private class Search(private val layers: List<Layer>, private val whole: BooleanArray) {
         val owners = IntArray(WIDTH * HEIGHT) { at ->
             layers.indices.filter { layers[it].index[at] >= 0 }.minByOrNull { layers[it].price[layers[it].index[at]] } ?: -1
         }
@@ -119,7 +121,7 @@ internal class Seams private constructor(private val owners: IntArray) {
             for (c in 0..2) colour = maxOf(colour, gap(a, ia, b, ib, c))
             var detail = 0
             for (c in 3 until LOOKS) detail = maxOf(detail, gap(a, ia, b, ib, c))
-            return minOf(SCALE, SAME + (colour + detail) * SCALE / (2 * DIFFERENT))
+            return (if (whole[at]) WHOLE_PRICE else 0) + minOf(SCALE, SAME + (colour + detail) * SCALE / (2 * DIFFERENT))
         }
 
         private fun gap(a: Int, ia: Int, b: Int, ib: Int, c: Int) =

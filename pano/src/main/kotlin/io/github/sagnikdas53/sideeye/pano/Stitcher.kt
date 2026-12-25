@@ -37,6 +37,17 @@ enum class Step { READING, MATCHING, FINDING_PEOPLE, PLACING_CUTS }
 data class PanoramaArea(val fullWidth: Int, val left: Int, val top: Int, val width: Int, val height: Int) {
     val fullHeight: Int get() = fullWidth / 2
 
+    /** The direction of every whole pixel, worked out once for each row and column. */
+    internal fun directions(): (Int) -> Vec3 {
+        val across = Array(width) { direction(it.toDouble(), fullHeight / 2.0 - top - 0.5) }
+        val down = Array(height) { Vec3.of(0.0, PI / 2 - (top + it + 0.5) / fullHeight * PI) }
+        return { at ->
+            val yaw = across[at % width]
+            val pitch = down[at / width]
+            Vec3(yaw.x * pitch.y, yaw.y * pitch.y, pitch.z)
+        }
+    }
+
     fun direction(x: Double, y: Double) = Vec3.of(
         (left + x + 0.5) / fullWidth * 2 * PI - PI,
         PI / 2 - (top + y + 0.5) / fullHeight * PI,
@@ -78,6 +89,7 @@ class Panorama internal constructor(
 ) {
     private val longest = cameras.maxOf { it.focal * SHARPER }
     private val inverses = rotations.map { it.inverse() }
+    private val forwards = rotations.map { it * Vec3(0.0, 0.0, 1.0) }
 
     /** For each shot, the least that a direction it may show points forward. It rules out most shots quickly. */
     private val outermost = cameras.map {
@@ -85,12 +97,23 @@ class Panorama internal constructor(
         1 / sqrt(1 + corner * corner)
     }
 
+    private val darkest = sharp.map { it.around(::minOf) }
+    private val brightest = sharp.map { it.around(::maxOf) }
+
     private val movement = Movement.find(
         shots.map { it.moment },
         onProgress = { onProgress(Step.FINDING_PEOPLE, it) },
         // A shot that could not be lined up shows everything slightly off, which is not movement.
-        edge = { i, d -> if (i in matched) edgeDistance(i, d) else -1.0 },
-        colour = { i, d -> smallColour(sharp, i, look(i, d)) },
+        reaches = { i, d -> i in matched && edgeDistance(i, d) > 0.01 },
+        looks = { i, d, out, at ->
+            val v = look(i, d)
+            val dark = smallColour(darkest, i, v)
+            val bright = smallColour(brightest, i, v)
+            for (c in 0..2) {
+                out[at + c] = dark[c].roundToInt().coerceIn(0, 255).toByte()
+                out[at + 3 + c] = bright[c].roundToInt().coerceIn(0, 255).toByte()
+            }
+        },
     )
 
     private val seams = Seams.find(
@@ -115,6 +138,7 @@ class Panorama internal constructor(
                 out[at + 3 + k] = value.roundToInt().coerceIn(0, 255).toByte()
             }
         },
+        whole = { d -> movement.shifts(d) },
     )
 
     /**
@@ -336,9 +360,8 @@ class Panorama internal constructor(
 
     /** How far inside the shot a direction is: 1 in the centre, 0 on the edge, negative outside. */
     private fun edgeDistance(i: Int, d: Vec3): Double {
-        val straight = inverses[i] * d
-        if (straight.z < outermost[i]) return -1.0
-        val v = warp.bend(i, straight)
+        if (forwards[i] dot d < outermost[i]) return -1.0
+        val v = look(i, d)
         if (v.z < 0.05) return -1.0
         val camera = cameras[i]
         val reach = camera.reach(v)

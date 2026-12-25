@@ -91,9 +91,9 @@ class LiveCameras(
      * Hands over a quick burst from each lens, starting at a given time. The darker it is, the more pictures
      * it takes, because merging them is what removes the noise. Calls back on the camera thread.
      */
-    fun grab(fromNs: Long, wantMain: Boolean, done: (wide: List<Shot>, main: List<Shot>) -> Unit) {
+    fun grab(fromNs: Long, done: (wide: List<Shot>, main: List<Shot>) -> Unit) {
         val wides = if (wideIso > 800) 7 else if (wideIso > 200) 5 else 3
-        val mains = if (!wantMain) 0 else if (mainIso > 800) 3 else 1
+        val mains = if (mainIso > 800) 3 else 1
         handler.post { grab = Grab(fromNs, wides, mains, done) }
     }
 

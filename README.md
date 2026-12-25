@@ -9,7 +9,11 @@ when you hold still, then shows the next dot. Nineteen dots cover a whole sphere
 finish at any point. The app joins the shots on the phone and saves the result to `Pictures/SideEye`, marked as
 a panorama so gallery apps can let you look around in it.
 
-If people are walking around, tick the box before you start. The app then takes three shots at each dot.
+If there are people around, tick the box before you start. After the last dot, the app asks for a second look at
+eye level: seven more dots for a sphere on a POCO F5. By then most people have moved, so it can see behind them.
+
+If someone still hides part of the scene, the finished panorama offers to **take those places again**. Stay where
+you are, wait until they move, and follow the new dots.
 
 Next to each panorama, the app saves small copies of the shots and their directions as a zip file in
 `Downloads`. **Share shots** sends that file, which is what is needed to work on a panorama that joined badly.
@@ -52,9 +56,10 @@ sphere. It is plain Kotlin, so it is tested without a phone.
   out roughly how near each matched point is, and gently bends the shots so that these points meet.
 - **Cuts:** the line where one shot takes over from the next runs where both look the same, not through a railing.
 - **Lenses:** the 0.6x shots give reach. The 1x shots replace them wherever they add detail.
-- **People:** where most shots agree on what is in a direction, the ones that show someone passing are not
-  used. This needs three or more shots of the same spot from different moments. Where the shots cannot settle
-  it, the result lists the directions that need another shot.
+- **People:** where two shots from different moments disagree, one of them shows someone in front of the scene. A
+  person ends sharply at their outline, while the scene behind them runs on, and that tells which shot to leave out.
+  It works for people who walk, start or stop halfway, as long as one shot shows the scene without them.
+  Someone who never leaves stays in, in one piece. So does anyone whose background was seen only in part.
 - **Real scenes only:** every pixel comes from a real shot. Nothing is generated to fill a gap.
 
 ## Build

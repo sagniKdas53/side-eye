@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.sagnikdas53.sideeye"
         minSdk = 30 // CONTROL_ZOOM_RATIO and getConcurrentCameraIds()
         targetSdk = 34 // 35 draws the app behind the system bars, which this screen does not need
-        versionCode = 7
-        versionName = "0.6"
+        versionCode = 8
+        versionName = "0.7"
     }
 
     signingConfigs {
@@ -26,6 +26,11 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+    }
+
+    buildTypes {
+        // Android runs a debuggable app without most of its speed-ups, and joining needs every one of them.
+        debug { isDebuggable = false }
     }
 
     compileOptions {

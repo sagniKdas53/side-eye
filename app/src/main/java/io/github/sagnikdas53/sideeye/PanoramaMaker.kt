@@ -13,6 +13,8 @@ import io.github.sagnikdas53.sideeye.pano.RgbImage
 import io.github.sagnikdas53.sideeye.pano.Rotation
 import io.github.sagnikdas53.sideeye.pano.Step
 import io.github.sagnikdas53.sideeye.pano.Stitcher
+import io.github.sagnikdas53.sideeye.pano.Target
+import io.github.sagnikdas53.sideeye.pano.Vec3
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -20,6 +22,7 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLongArray
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.sqrt
@@ -44,6 +47,8 @@ class FinishedPanorama(
     val placement: PhotoSphere.Placement,
     /** Small copies of the shots and their directions, for working on the joining. Null if they could not be saved. */
     val shots: Uri?,
+    /** Where one more shot would show what is behind someone, in directions of the capture. The most useful come first. */
+    val unsettled: List<Target>,
 )
 
 /** What joining does, in this order. */
@@ -68,16 +73,20 @@ enum class JoinStep(val label: Int) {
 /** Joins saved shots into one picture and puts it in the gallery. Slow, so run it on a worker thread. */
 class PanoramaMaker(private val store: PhotoStore) {
 
-    /** [onProgress] gets how much of a step is done, from 0 to 1. Calls may arrive from several threads. */
-    fun make(shots: List<SavedShot>, mode: CaptureMode, onProgress: (JoinStep, Float) -> Unit): FinishedPanorama {
+    /** [showProgress] gets how much of a step is done, from 0 to 1. Calls may arrive from several threads. */
+    fun make(shots: List<SavedShot>, mode: CaptureMode, showProgress: (JoinStep, Float) -> Unit): FinishedPanorama {
         val started = SystemClock.elapsedRealtime()
+        val ended = AtomicLongArray(LongArray(JoinStep.entries.size) { started })
+        fun onProgress(step: JoinStep, part: Float) {
+            ended.set(step.ordinal, SystemClock.elapsedRealtime())
+            showProgress(step, part)
+        }
         val vertical = mode == CaptureMode.VERTICAL
         val panorama = Stitcher.align(
             shots.map {
                 PanoramaShot(it.lens, it.camera, if (vertical) LYING * it.rotation else it.rotation, it.moment, it.spot) { load(it.file) }
             },
         ) { step, part -> onProgress(JoinStep.of(step), part) }
-        val aligned = SystemClock.elapsedRealtime()
 
         val area = chooseArea(panorama, mode)
         val bitmap = Bitmap.createBitmap(
@@ -105,13 +114,17 @@ class PanoramaMaker(private val store: PhotoStore) {
             bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true,
         )
         if (preview !== bitmap) bitmap.recycle()
-        val details = details(shots, mode, panorama, area, aligned - started, SystemClock.elapsedRealtime() - aligned)
+        val details = details(shots, mode, panorama, area, started, ended)
         val zip = runCatching {
             store.publish(name.replace("panorama.jpg", "shots.zip"), zip = true) { output ->
                 writeShots(shots, details, output) { onProgress(JoinStep.SAVING, PICTURE_PART + (1 - PICTURE_PART) * it) }
             }
         }.getOrNull()
-        return FinishedPanorama(uri, preview, details, PhotoSphere.Placement(area, vertical), zip)
+        val unsettled = panorama.unsettled.map { target ->
+            val d = Vec3.of(target.yaw, target.pitch).let { if (vertical) LYING.inverse() * it else it }
+            Target(d.yaw, d.pitch)
+        }
+        return FinishedPanorama(uri, preview, details, PhotoSphere.Placement(area, vertical), zip, unsettled)
     }
 
     private fun writeShots(shots: List<SavedShot>, details: String, output: OutputStream, onProgress: (Float) -> Unit) = ZipOutputStream(output).use { zip ->
@@ -145,7 +158,7 @@ class PanoramaMaker(private val store: PhotoStore) {
     }
 
     private fun details(
-        shots: List<SavedShot>, mode: CaptureMode, panorama: Panorama, area: PanoramaArea, alignMs: Long, drawMs: Long,
+        shots: List<SavedShot>, mode: CaptureMode, panorama: Panorama, area: PanoramaArea, started: Long, ended: AtomicLongArray,
     ) = buildString {
         appendLine("Side Eye ${store.appVersion} panorama report")
         appendLine("Kind: ${mode.name.lowercase()}")
@@ -161,8 +174,13 @@ class PanoramaMaker(private val store: PhotoStore) {
         }
         appendLine(String.format(Locale.US, "Matches: %d, typical error %.3f degrees", panorama.matchCount, panorama.errorDegrees))
         appendLine("Shots placed by motion sensor only: ${shots.size - panorama.matchedShots}")
-        appendLine("Areas where shots disagree: ${panorama.unsettled.size}")
-        append(String.format(Locale.US, "Lining up took %.1f s, drawing %.1f s", alignMs / 1000.0, drawMs / 1000.0))
+        appendLine("Places where one more shot would help: ${panorama.unsettled.size}")
+        val timed = JoinStep.entries - JoinStep.SAVING
+        append("Seconds: ")
+        append(timed.joinToString { step ->
+            val before = if (step.ordinal == 0) started else ended.get(step.ordinal - 1)
+            String.format(Locale.US, "%s %.1f", step.name.lowercase(), (ended.get(step.ordinal) - before) / 1000.0)
+        })
     }
 
     companion object {

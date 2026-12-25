@@ -34,6 +34,17 @@ object ShotPlan {
         return (0 until count).map { Target(it * 2 * PI / count, 0.0) }
     }
 
+    /**
+     * Where to look again in a busy place, after all of [first]: level with the people, halfway between the first
+     * shots. By then someone who stood still may have left, and everything there is seen at least twice.
+     */
+    fun secondLook(first: List<Target>): List<Target> {
+        val row = first.filter { it.pitch == 0.0 }
+        if (row.size > 1) return row.map { Target(it.yaw + PI / row.size, 0.0) }
+        return first.sortedBy { it.pitch }.zipWithNext { a, b -> Target(a.yaw, (a.pitch + b.pitch) / 2) }
+            .filter { abs(it.pitch) < PEOPLE_HEIGHT }
+    }
+
     /** Directions from the ground in front of you to straight up. */
     fun vertical(fieldOfViewY: Double, overlap: Double = ROW_OVERLAP): List<Target> {
         val step = fieldOfViewY * (1 - overlap)
@@ -41,6 +52,7 @@ object ShotPlan {
         return (up + -step).map { Target(0.0, it) }
     }
 
+    private val PEOPLE_HEIGHT = radians(45.0)
     private const val ROW_OVERLAP = 0.4 // More than a sphere, because each shot has only two neighbours.
     private val POLE_MARGIN = radians(5.0)
 }

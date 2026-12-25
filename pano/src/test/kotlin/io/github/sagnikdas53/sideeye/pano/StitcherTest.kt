@@ -97,11 +97,11 @@ class StitcherTest {
         assertTrue("Typical colour error is $error of 255", error < 9)
     }
 
-    /** Three rounds of the same three views, with someone standing somewhere else in each round. */
-    private fun crowdedView(rounds: Int): Panorama {
-        val shots = (0 until rounds).flatMap { round ->
-            listOf(-0.7, 0.0, 0.7).mapIndexed { i, yaw ->
-                shoot("wide", wide, Rotation.looking(yaw + 0.05 * round, 0.0), 0.5, 1.0, round * 3 + i, i, person = Vec3.of(-0.35 + 0.35 * round, -0.1))
+    /** Rounds of the same three views, with someone standing at the given place in each round, or nobody. */
+    private fun crowdedView(people: List<Double?>): Panorama {
+        val shots = people.flatMapIndexed { round, yaw ->
+            listOf(-0.7, 0.0, 0.7).mapIndexed { i, view ->
+                shoot("wide", wide, Rotation.looking(view + 0.05 * round, 0.0), 0.5, 1.0, round * 3 + i, i, person = yaw?.let { Vec3.of(it, -0.1) })
             }
         }
         return Stitcher.align(shots.map { it.shot })
@@ -111,20 +111,32 @@ class StitcherTest {
         (it shr 16 and 255) > 150 && (it shr 8 and 255) < 80 && (it and 255) < 80
     }
 
-    @Test fun removesSomeoneWhoMovesWhenMostShotsSawBehindThem() {
-        val panorama = crowdedView(rounds = 3)
-        val red = redPixels(draw(panorama, panorama.area(1024)))
-        assertEquals("Pixels of the person that are left", 0, red)
+    private fun redLeft(people: List<Double?>) = crowdedView(people).let { redPixels(draw(it, it.area(1024))) }
+
+    @Test fun removesSomeoneWhoKeepsMoving() {
+        assertEquals("With three looks", 0, redLeft(listOf(-0.35, 0.0, 0.35)))
+        assertEquals("With two looks", 0, redLeft(listOf(-0.35, 0.0)))
     }
 
-    @Test fun asksForAnotherShotWhenTwoDisagree() {
-        val panorama = crowdedView(rounds = 2)
-        assertTrue(panorama.unsettled.isNotEmpty())
-        for (target in panorama.unsettled) {
-            val d = Vec3.of(target.yaw, target.pitch)
-            val nearest = listOf(-0.35, 0.0).minOf { degrees(d.angleTo(Vec3.of(it, -0.1))) }
-            assertTrue("$target is $nearest degrees from anyone", nearest < 20)
-        }
+    /** Most shots saw this person in the same place, so counting votes would keep them. */
+    @Test fun removesSomeoneWhoStandsStillForMostOfTheTime() {
+        assertEquals("Leaves near the end", 0, redLeft(listOf(0.0, 0.0, null)))
+        assertEquals("Arrives early and stays", 0, redLeft(listOf(null, 0.0, 0.0)))
+    }
+
+    /** The second shot starts in the middle of where the person was, so only half of the scene behind them is known. */
+    @Test fun keepsSomeoneWholeAndAsksForAnotherShotWhenTheSceneBehindThemIsHalfKnown() {
+        val person = Vec3.of(0.0, -0.1)
+        val shots = listOf(
+            shoot("wide", wide, Rotation.looking(0.0, 0.0), 0.2, 1.0, 0, person = person),
+            shoot("wide", wide, Rotation.looking(wide.fieldOfViewX / 2, 0.0), 0.2, 1.0, 1),
+        )
+        val panorama = Stitcher.align(shots.map { it.shot })
+        val whole = 1024 / 360.0 * 4 * 1024 / 360.0 * 14
+        val red = redPixels(draw(panorama, panorama.area(1024)))
+        assertTrue("$red of $whole pixels of the person are left", red > 0.9 * whole)
+        val nearest = panorama.unsettled.minOf { degrees(Vec3.of(it.yaw, it.pitch).angleTo(person)) }
+        assertTrue("The nearest new dot is $nearest degrees away", nearest < 8)
     }
 
     @Test fun keepsSensorDirectionsWhenThereIsNothingToMatch() {

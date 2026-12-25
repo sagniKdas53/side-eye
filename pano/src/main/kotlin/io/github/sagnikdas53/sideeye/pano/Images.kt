@@ -19,6 +19,20 @@ internal class Planes(val width: Int, val height: Int, val channels: Array<Float
 
     fun blurred(sigma: Double) = Planes(width, height, Array(3) { blur(channels[it], width, height, sigma) })
 
+    /** For every pixel, what [pick] chooses between it and the four next to it, such as the darkest. */
+    fun around(pick: (Float, Float) -> Float) = Planes(width, height, Array(3) { c ->
+        val from = channels[c]
+        FloatArray(from.size) { i ->
+            val x = i % width
+            var value = from[i]
+            if (x > 0) value = pick(value, from[i - 1])
+            if (x < width - 1) value = pick(value, from[i + 1])
+            if (i >= width) value = pick(value, from[i - width])
+            if (i < from.size - width) value = pick(value, from[i + width])
+            value
+        }
+    })
+
     fun grey() = GreyImage(width, height, FloatArray(width * height) {
         0.299f * channels[0][it] + 0.587f * channels[1][it] + 0.114f * channels[2][it]
     })

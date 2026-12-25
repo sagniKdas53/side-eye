@@ -32,24 +32,31 @@ class GuideTest {
     }
 
     @Test fun shootsOnlyWhenSteadyAndOnTarget() {
-        val guide = CaptureGuide(listOf(Target(0.0, 0.0), Target(1.0, 0.0)), shotsPerSpot = 1, pauseNs = 0)
-        assertNull("Still moving", guide.spotToShoot(0, Vec3.of(0.0, 0.0), 20.0))
-        assertNull("Not there yet", guide.spotToShoot(0, Vec3.of(0.3, 0.0), 0.0))
-        assertEquals(0, guide.spotToShoot(0, Vec3.of(0.02, 0.02), 1.0))
-        guide.took(0, 0)
-        assertNull("Already have this one", guide.spotToShoot(1, Vec3.of(0.0, 0.0), 0.0))
+        val guide = CaptureGuide(listOf(Target(0.0, 0.0), Target(1.0, 0.0)))
+        assertNull("Still moving", guide.spotToShoot(Vec3.of(0.0, 0.0), 20.0))
+        assertNull("Not there yet", guide.spotToShoot(Vec3.of(0.3, 0.0), 0.0))
+        assertEquals(0, guide.spotToShoot(Vec3.of(0.02, 0.02), 1.0))
+        guide.took(0)
+        assertNull("Already have this one", guide.spotToShoot(Vec3.of(0.0, 0.0), 0.0))
         assertEquals(1, guide.nearest(Vec3.of(0.0, 0.0)))
-        guide.took(1, 1)
+        guide.took(1)
         assertTrue(guide.finished)
         assertNull(guide.nearest(Vec3.of(0.0, 0.0)))
     }
 
-    @Test fun waitsForPeopleToMoveBetweenShotsOfOneSpot() {
-        val guide = CaptureGuide(listOf(Target(0.0, 0.0)), shotsPerSpot = 2, pauseNs = 1000)
-        val ahead = Vec3.of(0.0, 0.0)
-        guide.took(0, 5000)
-        assertNull(guide.spotToShoot(5500, ahead, 0.0))
-        assertEquals(0, guide.spotToShoot(6000, ahead, 0.0))
+    @Test fun looksAgainBetweenTheFirstDotsAtTheHeightOfPeople() {
+        val sphere = ShotPlan.sphere(radians(76.0), radians(96.0))
+        val row = sphere.filter { it.pitch == 0.0 }
+        val again = ShotPlan.secondLook(sphere)
+        assertEquals(row.size, again.size)
+        for (target in again) {
+            assertEquals(0.0, target.pitch, 0.0)
+            val nearest = row.minOf { Vec3.of(it.yaw, 0.0).angleTo(Vec3.of(target.yaw, 0.0)) }
+            assertEquals(PI / row.size, nearest, 1e-9)
+        }
+        val column = ShotPlan.secondLook(ShotPlan.vertical(radians(96.0)))
+        assertEquals(2, column.size)
+        assertTrue(column.all { it.yaw == 0.0 })
     }
 
     @Test fun tagsAJpegWithoutChangingThePicture() {

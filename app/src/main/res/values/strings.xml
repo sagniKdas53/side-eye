@@ -37,13 +37,19 @@
     <string name="not_a_panorama">This picture is not a panorama that Side Eye can open.</string>
     <string name="cannot_open">The picture could not be opened: %1$s</string>
     <string name="close">Close</string>
-    <string name="crowd">People are walking around (takes 3 shots at each dot, to leave them out)</string>
+    <string name="crowd">People around (adds a second look at eye level, to leave out anyone who has moved)</string>
     <string name="camera_test">Camera test</string>
     <string name="share_shots">Share shots</string>
     <string name="share_picture">Share picture</string>
     <string name="finished_panorama">Finished panorama</string>
     <string name="opening">Opening both cameras…</string>
     <string name="follow_dots">Turn until the orange dot is in the ring, then hold still. Pivot around the phone, not your body. Finish whenever you have enough.\n%1$d of %2$d dots</string>
+    <string name="follow_again">Second look, to see behind people who have moved. Turn to each orange dot and hold still, or finish now.\n%1$d of %2$d dots</string>
+    <plurals name="retake">
+        <item quantity="one">Take %d place again</item>
+        <item quantity="other">Take %d places again</item>
+    </plurals>
+    <string name="retake_hint">Someone may still be in the way. Stay where you are, wait until they move, and take those places again.</string>
     <string name="capture_stopped">The capture stopped. You can still join the shots you have.</string>
     <string name="saved_to">Saved to %1$s</string>
     <string name="cameras_failed">The cameras stopped: %1$s</string>
